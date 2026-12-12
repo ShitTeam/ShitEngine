@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Core/Core.h"
+#include "../Reflection/Macros.h"
 #include "../Render/SpriteSheet.h"
 
 #include <nlohmann/json.hpp>
@@ -12,7 +13,9 @@ namespace Shit
 {
     /// 动画帧（参考 Unity：每帧引用一个 Sprite = 纹理路径 + 源矩形）
     /// texturePath 空 = 沿用 SpriteRenderer 当前纹理（兼容动态 play(name, sheet, frames) API）
-    struct SHIT_API AnimFrame {
+    struct SHIT_API SHIT_REFLECT(BlackList) AnimFrame {
+        SHIT_REFLECT_BODY(AnimFrame)
+    public:
         std::string texturePath;
         Rect rect;
     };
@@ -28,7 +31,9 @@ namespace Shit
      * frameSprites 为运行时真值（每帧自带纹理路径，支持跨图集多纹理）；
      * 旧格式（frames + 网格 + texturePath）加载时由 fromJson 自动展开为 frameSprites。
      */
-    struct SHIT_API AnimationClip {
+    struct SHIT_API SHIT_REFLECT(BlackList) AnimationClip {
+        SHIT_REFLECT_BODY(AnimationClip)
+    public:
         std::string name;                 ///< 剪辑名（play/索引用）
         std::string texturePath;          ///< 精灵表纹理路径（编辑器预览与运行时切帧用）
         int rows = 0;                     ///< 网格行数

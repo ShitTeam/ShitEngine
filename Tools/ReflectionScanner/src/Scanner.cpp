@@ -257,18 +257,24 @@ CXChildVisitResult Scanner::collectFields(CXCursor cursor, CXCursor,
     // 仅结构体语法（如 displayName/tooltip）进 metaInits，简单标记不进（见辅助函数注释）
     field.metaInits = collectStructuredMeta(actx.annotations);
 
-    // ── 不可序列化模板字段跳过 ──
-    // 除 ComponentRef<T> 外的模板字段（std::vector<...> 等容器）在反射体系中
-    // 不可序列化，BlackList 模式会无条件收录 → 在此统一跳过。
-    // 注意：libclang 对解析失败的模板类型会把拼写**直接退化为 "int"** 且 size
-    // 也报 4（无法与真 int 区分），该路退化由运行时兜底防御（Prefab/检查器
-    // 校验 field.size == sizeof(int) 才按 int 处理；vector 实际 24 字节被跳过）。
+    // ── 模板字段过滤 ──
+    // 除 `ComponentRef<T>` 与 `std::vector<T>` 外的模板字段一律跳过：
+    // 反射体系不支持它们的序列化，而 BlackList 模式会无条件收录。
+    //
+    // Phase 1.6：`std::vector<T>` 现在是**支持**的（`FieldKind::Container`），
+    // 因此必须放行。注意判断依据是 libclang 拼出的类型拼写——它不一定完美
+    //（见下方关于退化的说明），但这里只决定"收不收进字段表"，真正的语义由
+    // 运行时 `FieldKindOf<std::vector<T>>()` 在编译期推导，不依赖这个字符串。
     {
         std::string norm = field.typeName;
         for (size_t p; (p = norm.find("Shit::")) != std::string::npos; ) {
             norm.erase(p, 6);
         }
-        if (norm.find('<') != std::string::npos && norm.rfind("ComponentRef<", 0) != 0) {
+        const bool isTemplate = norm.find('<') != std::string::npos;
+        const bool isComponentRef = norm.rfind("ComponentRef<", 0) == 0;
+        const bool isStdVector = norm.rfind("std::vector<", 0) == 0
+                              || norm.rfind("vector<", 0) == 0;
+        if (isTemplate && !isComponentRef && !isStdVector) {
             return CXChildVisit_Continue;
         }
     }

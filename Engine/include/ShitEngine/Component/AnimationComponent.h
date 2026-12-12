@@ -22,10 +22,11 @@ namespace Shit
      * 继承 Behavior，由 BehaviorSystem 每帧调用 onUpdate 推进当前动画时间，
      * 并把当前帧的源矩形 (SDL_FRect) 回写到同 GameObject 上的 SpriteRenderer。
      *
-     * P28：可序列化的动画剪辑管理。动画剪辑（AnimationClip，独立于 Animation/AnimationClip.h）
-     * 以反射字符串载体 m_clipsData（JSON）持久化，onAfterDeserialize / onFieldChanged 把其解析
-     * 到内部 Animation 列表；onStart 自动播放默认剪辑。编辑器通过 addClip / setClip / removeClip /
-     * setDefaultClip 等 API 修改并反向同步 m_clipsData。
+     * P28：可序列化的动画剪辑管理。动画剪辑列表以反射容器字段 m_clips
+     * （`std::vector<AnimationClip>`）直接持久化（Phase 1.6：`FieldKind::Container`
+     * + 反射聚合元素）。此前用「string 载体 m_clipsData（JSON）+ 手写
+     * parseClipsData/syncClipsData」——那套东西已删除，序列化层直接往返容器。
+     * onStart 自动播放默认剪辑。
      *
      * 运行时也可用原有 API 动态播放：
      *   anim->play("walk", sheet, {0,1,2,3,4,5}, 0.1f, true);  // 全局帧索引数组
@@ -80,7 +81,8 @@ namespace Shit
         /// 取默认剪辑索引；无则 -1
         int defaultClipIndex() const;
 
-        /// 把当前 m_clips 同步到 m_clipsData（JSON 载体）——编辑器/脚本修改后调用
+        /// 编辑/脚本修改剪辑后调用：以 m_clips 重建运行时 Animation 列表
+        /// （Phase 1.6 起不再需要"反向同步到序列化载体"——m_clips 本身就是真值）
         void syncClipsData();
 
         // --- 查询 ---
@@ -91,24 +93,22 @@ namespace Shit
     private:
         // 把当前帧源矩形回写到 SpriteRenderer（若存在且纹理一致）
         void applyCurrentFrame();
-        // 解析 m_clipsData 到 m_clips 并重建运行时 Animation 列表
-        void parseClipsData();
         // 把 m_clips 重建为 m_animations（覆盖同名）；供 onStart/onAfterDeserialize/剪辑变更后调用
         void rebuildFromClips();
-        // 剪辑数据变化后的统一入口：重建 + 同步载体
+        // 剪辑数据变化后的统一入口：重建运行时动画
         void notifyClipsChanged();
 
         SHIT_META(Disable)
         std::unordered_map<std::string, std::unique_ptr<Animation>> m_animations;
         SHIT_META(Disable)
         Animation* m_currentAnimation = nullptr;
-        // P28：运行时剪辑列表（从 m_clipsData 解析而来）
-        SHIT_META(Disable)
+
+        // Phase 1.6：剪辑列表直接作为容器字段持久化（此前是 string 载体 m_clipsData）。
+        // 元素类型 AnimationClip 是反射聚合体（带 SHIT_REFLECT_BODY），因此
+        // `FieldKindOf<std::vector<AnimationClip>>()` 推导为 Container，
+        // 元素走 Struct 通道逐字段往返。
+        SHIT_META(({.displayName = "Animation Clips", .tooltip = "动画剪辑列表（由编辑器维护）", .readOnly = true, .serializeAlways = true}))
         std::vector<AnimationClip> m_clips;
-        // P28：序列化载体——所有剪辑的 JSON 数组字符串
-        // 注意：不能标 readOnly——readOnly 字段会被 Prefab 序列化跳过，导致剪辑数据丢失
-        SHIT_META(({.displayName = "Animation Clips", .tooltip = "序列化载体，由编辑器维护（JSON）"}))
-        std::string m_clipsData;
 
         SHIT_META(({.displayName = "Current Animation", .readOnly = true}))
         std::string m_currentAnimationName;

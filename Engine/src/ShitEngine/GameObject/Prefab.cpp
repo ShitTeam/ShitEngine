@@ -18,6 +18,119 @@ namespace {
 
 using json = nlohmann::json;
 
+/// @brief 旧格式字符串载体的 JSON 解析（失败返回 null，不抛异常）
+json parseCarrierJson(const json& raw) {
+    if (!raw.is_string()) return json();
+    try {
+        return json::parse(raw.get<std::string>());
+    } catch (...) {
+        return json();
+    }
+}
+
+/**
+ * @brief 把旧版「字符串载体」字段迁移成 Phase 1.6 的容器字段格式
+ *
+ * 为什么需要它：1.6 之前三处变长数据是「反射 std::string + 手写 JSON/CSV 解析」，
+ * 1.6 之后改成真正的容器字段。旧 `.scene` 里仍然是 `m_animatorData` /
+ * `m_clipsData` / `m_gridData` 这些键，而新代码只认 `m_states` / `m_clips` /
+ * `m_tiles`——**不做迁移的话，打开旧场景就是静默丢数据**（键被忽略、
+ * 不报错、不崩溃，看起来"场景还在"，但动画/瓦片全没了）。
+ *
+ * 迁移放在序列化层而不是组件里：组件不需要知道旧格式长什么样（否则每退役
+ * 一处载体，组件类里就永久留下一份历史遗留的解析代码）。转换后旧键被**删除**，
+ * 因此再保存时写出的就是新格式，迁移只发生一次。
+ *
+ * 注意 `m_animatorData` 的旧 JSON 是三张表包在一个对象里，这里拆成三个容器字段；
+ * `m_clipsData` 本身已是数组；`m_gridData` 是 CSV（含尺寸头 [cols,rows,...]）。
+ *
+ * **这里按类型名比较是有意为之，不是白名单回潮**。Phase 1.4 删掉的两份重复白名单
+ * 回答的是"这个字段怎么读写"（每加一种字段类型都要改，**必须**收敛到 `FieldKind`）；
+ * 这里的回答是"这个类型**曾经**用过什么旧键名"（一次性历史事实，不会随新字段类型
+ * 增长而增长）。把它塞进 `FieldKind` 或 `FieldMeta` 反而更糟：那会让引擎内核永久
+ * 携带一份只服务于旧存档的迁移表，且每新增一个退役载体就要改反射元数据结构。
+ * 迁移层是唯一应该知道旧格式的地方，组件与 `FieldKind` 都不该知道。
+ */
+void migrateLegacyCarrierFields(const std::string& typeName, json& fields) {
+    if (!fields.is_object()) return;
+
+    // ── Tilemap::m_gridData → m_tiles ──
+    if (typeName == "Tilemap") {
+        if (fields.contains("m_gridData") && !fields.contains("m_tiles")) {
+            const json data = fields["m_gridData"];
+            if (data.is_string()) {
+                // 格式：cols,rows,id0,id1,...（与旧 parseGridData 一致）
+                json tiles = json::array();
+                std::string csv = data.get<std::string>();
+                std::vector<long long> values;
+                size_t pos = 0;
+                while (pos <= csv.size()) {
+                    const size_t comma = csv.find(',', pos);
+                    const std::string token = csv.substr(pos, comma == std::string::npos
+                                                                    ? std::string::npos
+                                                                    : comma - pos);
+                    if (!token.empty()) {
+                        try {
+                            values.push_back(std::stoll(token));
+                        } catch (...) {
+                            values.push_back(-1);
+                        }
+                    }
+                    if (comma == std::string::npos) break;
+                    pos = comma + 1;
+                }
+                if (values.size() >= 2) {
+                    // 旧格式的头两个数是网格尺寸。**尺寸也要搬过去**，否则新
+                    // 容器里的瓦片数与 m_gridWidth×m_gridHeight 对不上，
+                    // ensureTileBuffer 会把多出来的部分截掉。
+                    const long long cols = values[0] > 0 ? values[0] : 0;
+                    const long long rows = values[1] > 0 ? values[1] : 0;
+                    fields["m_gridWidth"]  = cols;
+                    fields["m_gridHeight"] = rows;
+                    // 负值经 size_t 回绕会 resize 出天文数字；这里已限制为非负
+                    const size_t expected = static_cast<size_t>(cols) * static_cast<size_t>(rows);
+                    const size_t avail = values.size() - 2;
+                    for (size_t i = 0; i < expected; ++i) {
+                        tiles.push_back(i < avail ? values[2 + i] : -1);
+                    }
+                }
+                fields["m_tiles"] = std::move(tiles);
+            }
+            fields.erase("m_gridData");
+        }
+    }
+
+    // ── AnimationComponent::m_clipsData → m_clips ──
+    if (typeName == "AnimationComponent") {
+        if (fields.contains("m_clipsData") && !fields.contains("m_clips")) {
+            json arr = parseCarrierJson(fields["m_clipsData"]);
+            if (arr.is_array()) fields["m_clips"] = std::move(arr);
+            fields.erase("m_clipsData");
+        }
+    }
+
+    // ── Animator::m_animatorData → m_states / m_params / m_transitions ──
+    if (typeName == "Animator") {
+        if (fields.contains("m_animatorData")) {
+            const json root = parseCarrierJson(fields["m_animatorData"]);
+            if (root.is_object()) {
+                for (const char* key : { "states", "params", "transitions" }) {
+                    json target = json::array();
+                    if (root.contains(key) && root[key].is_array()) {
+                        target = root[key];
+                    }
+                    std::string fieldName = "m_";
+                    fieldName += key;
+                    if (!fields.contains(fieldName)) {
+                        fields[fieldName] = std::move(target);
+                    }
+                }
+            }
+            fields.erase("m_animatorData");
+        }
+    }
+}
+
 } // namespace
 
 // ═══════════════════════════════════════════
@@ -104,6 +217,10 @@ Prefab Prefab::FromJson(const json& j) {
             ? entry["fields"] : json::object();
         data.properties = (entry.contains("properties") && entry["properties"].is_object())
             ? entry["properties"] : json::object();
+        // 旧版字符串载体 → Phase 1.6 容器字段（只在这里做一次，之后存的就是新格式）
+        if (!data.typeName.empty()) {
+            migrateLegacyCarrierFields(data.typeName, data.fields);
+        }
         if (!data.typeName.empty()) {
             p.m_components.push_back(std::move(data));
         }

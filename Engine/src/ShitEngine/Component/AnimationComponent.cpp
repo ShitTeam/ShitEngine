@@ -25,13 +25,10 @@ namespace Shit {
 
     void AnimationComponent::onStart() {
         // 有可序列化剪辑：播放默认剪辑；否则若已有当前动画则把首帧应用上去
-        if (m_clipsData.empty()) {
+        if (m_clips.empty()) {
             if (m_currentAnimation) applyCurrentFrame();
             return;
         }
-        // 载体非空但尚未解析（如运行时脚本直接构造）→ 解析一次
-        if (m_clips.empty()) parseClipsData();
-        if (m_clips.empty()) return;
         // 默认剪辑优先；无默认则播第一个
         int def = defaultClipIndex();
         if (def < 0) def = 0;
@@ -79,14 +76,16 @@ namespace Shit {
     }
 
     void AnimationComponent::onAfterDeserialize() {
-        // 反射直写 m_clipsData 后解析重建（与 Tilemap onAfterDeserialize 同模式）
-        parseClipsData();
+        // Phase 1.6：反射已把 .scene 里的 JSON 数组直接写进 m_clips（容器字段），
+        // 这里只需以它为真值重建运行时 Animation 列表。
+        rebuildFromClips();
     }
 
     void AnimationComponent::onFieldChanged(const std::string& fieldName) {
-        // 载体被直写（编辑器文本 / 脚本）→ 重新解析
-        if (fieldName == "m_clipsData") {
-            parseClipsData();
+        // 容器被整体替换（编辑器/脚本）→ 重建运行时动画。
+        // 不再需要"解析字符串载体"这一步——m_clips 就是真值。
+        if (fieldName == "m_clips") {
+            rebuildFromClips();
         }
     }
 
@@ -181,23 +180,6 @@ namespace Shit {
         return &m_clips[static_cast<size_t>(index)];
     }
 
-    void AnimationComponent::parseClipsData() {
-        m_clips.clear();
-        if (m_clipsData.empty()) return;
-        try {
-            nlohmann::json arr = nlohmann::json::parse(m_clipsData);
-            if (!arr.is_array()) return;
-            for (const auto& item : arr) {
-                AnimationClip clip;
-                if (clip.fromJson(item))
-                    m_clips.push_back(std::move(clip));
-            }
-        } catch (const std::exception& e) {
-            ST_CORE_WARN("AnimationComponent: 解析 m_clipsData 失败: {}", e.what());
-        }
-        rebuildFromClips();
-    }
-
     void AnimationComponent::rebuildFromClips() {
         // 以剪辑重建运行时动画（覆盖同名），不动 m_animations 里由 play() 动态添加的其它项
         for (auto& clip : m_clips) {
@@ -215,14 +197,12 @@ namespace Shit {
 
     void AnimationComponent::notifyClipsChanged() {
         rebuildFromClips();
-        syncClipsData();
     }
 
     void AnimationComponent::syncClipsData() {
-        nlohmann::json arr = nlohmann::json::array();
-        for (const auto& clip : m_clips)
-            arr.push_back(clip.toJson());
-        m_clipsData = arr.dump();
+        // Phase 1.6：m_clips 是真值，不再有"反向同步到字符串载体"这一步。
+        // 保留此入口是因为编辑器/脚本已按这个名字调用（语义变为"重建运行时动画"）。
+        rebuildFromClips();
     }
 
     int AnimationComponent::addClip(const std::string& name) {
@@ -273,9 +253,7 @@ namespace Shit {
         m_animations.erase(removedName);
         // 移除的是默认剪辑 → 重新指定第一条为默认
         if (m_clips.empty()) {
-            // 无剪辑：清空载体
-            m_clipsData.clear();
-            return true;
+            return true;   // 无剪辑：m_clips 已是空容器，无需额外同步
         }
         bool hasDefault = false;
         for (const auto& c : m_clips) if (c.isDefault) { hasDefault = true; break; }

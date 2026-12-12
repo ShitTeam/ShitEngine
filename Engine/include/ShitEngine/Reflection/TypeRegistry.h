@@ -376,7 +376,10 @@ private:
 				// 从 TypeRegistry 查（不能在注册期缓存 TypeInfo*——类型表会因
 				// 热重载就地更新，缓存指针会指向旧数据）。
 				field.elementKind = FieldKind::Struct;
-				field.elementTypeName = DemangleTypeName(typeid(EU).name());
+				// 存**裸类型名**（与 TypeRegistry 注册键一致，且跨编译器稳定）：
+				// MSVC 的 typeid().name() 形如 "struct Shit::AnimatorState"，
+				// 直接存会让下游查找失败。
+				field.elementTypeName = StripNs(DemangleTypeName(typeid(EU).name()));
 				SetReflectedElementAccessors<T, M, EU>(field, member);
 			}
 			else {
@@ -481,12 +484,25 @@ private:
 		};
 	}
 
-	/// @brief 去掉类型名的命名空间前缀（`Shit::AnimatorState` → `AnimatorState`）
+	/// @brief 去掉类型名的命名空间前缀与编译器装饰（转为引擎注册用的裸类型名）
+	///
+	/// 两个编译器给的 `typeid(T).name()` 形状不同：
+	///   MinGW: `Shit::AnimatorState`（demangle 后）
+	///   MSVC:  `struct Shit::AnimatorState`（**带 `struct` 前缀**）
+	/// 只剥 `Shit::` 会让 MSVC 下查不到类型表 → 容器元素被当成未知类型、
+	/// 聚合元素读出来是空对象（不崩溃、不报错，数据静默丢失）。
+	/// 因此这里同时剥掉 MSVC 的 `struct` / `class` / `enum` 前缀。
 	static std::string StripNs(std::string_view name) {
-		constexpr std::string_view kShit = "Shit::";
-		if (name.size() > kShit.size() && name.substr(0, kShit.size()) == kShit)
-			return std::string(name.substr(kShit.size()));
-		return std::string(name);
+		std::string_view s = name;
+		// 剥编译器装饰前缀（可能有多个，如 "struct Shit::X"）
+		for (;;) {
+			if (s.rfind("struct ", 0) == 0)      { s.remove_prefix(7); continue; }
+			if (s.rfind("class ", 0) == 0)       { s.remove_prefix(6); continue; }
+			if (s.rfind("enum ", 0) == 0)        { s.remove_prefix(5); continue; }
+			if (s.rfind("Shit::", 0) == 0)       { s.remove_prefix(6); continue; }
+			break;
+		}
+		return std::string(s);
 	}
 
 	// ── Factory SFINAE 辅助：抽象类型跳过 factory ──

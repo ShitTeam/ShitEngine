@@ -7,9 +7,15 @@ namespace Shit {
 inline bool Register_Animator() {
     Shit::ReflectType("Animator", sizeof(Animator), "Shit::Animator")
         .Base("Behavior")
-        .Field("m_animatorData",
-            &Shit::Animator::m_animatorData, "std::string")
-        .Meta(Shit::FieldMeta{.displayName = "Animator Data", .tooltip = "状态机序列化载体（JSON），由编辑器维护"})
+        .Field("m_states",
+            &Shit::Animator::m_states, "int")
+        .Meta(Shit::FieldMeta{.displayName = "States", .tooltip = "状态列表", .readOnly = true, .serializeAlways = true})
+        .Field("m_params",
+            &Shit::Animator::m_params, "int")
+        .Meta(Shit::FieldMeta{.displayName = "Parameters", .tooltip = "参数列表", .readOnly = true, .serializeAlways = true})
+        .Field("m_transitions",
+            &Shit::Animator::m_transitions, "int")
+        .Meta(Shit::FieldMeta{.displayName = "Transitions", .tooltip = "状态转换列表", .readOnly = true, .serializeAlways = true})
         .Field("m_currentStateDisplay",
             &Shit::Animator::m_currentStateDisplay, "std::string")
         .Meta(Shit::FieldMeta{.displayName = "Current State", .readOnly = true})

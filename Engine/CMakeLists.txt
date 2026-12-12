@@ -129,12 +129,20 @@ set_target_properties(ShitEngine PROPERTIES CXX_STANDARD 20)
 if(BUILD_TOOLS)
     FetchContent_GetProperties(glm)
     FetchContent_GetProperties(SDL3)
+    FetchContent_GetProperties(nlohmann_json)
     set(_ENGINE_REFLECT_INCS "")
     if(glm_SOURCE_DIR)
         list(APPEND _ENGINE_REFLECT_INCS "${glm_SOURCE_DIR}")
     endif()
     if(SDL3_SOURCE_DIR)
         list(APPEND _ENGINE_REFLECT_INCS "${SDL3_SOURCE_DIR}/include")
+    endif()
+    # nlohmann/json：反射头里只有 AnimationClip.h 直接 #include <nlohmann/json.hpp>
+    # （toJson/fromJson 的签名要它）。**缺少这条路径的后果是静默的**：
+    # libclang 解析失败后该文件被计入"含反射标记"却不产出任何类型，
+    # 既没有 error 也没有 gen 输出——扫描器只打印总的 "Scanned N files"。
+    if(nlohmann_json_SOURCE_DIR)
+        list(APPEND _ENGINE_REFLECT_INCS "${nlohmann_json_SOURCE_DIR}/include")
     endif()
     setup_reflection_scan(engine
         "${CMAKE_CURRENT_SOURCE_DIR}/include/ShitEngine"

@@ -18,6 +18,7 @@ add_executable(ShitEngineTests
     # ── 反射层 ──
     test_field_kind.cpp
     test_field_codec.cpp
+    test_container.cpp
     test_inspector_contract.cpp
     test_reflection.cpp
     test_type_identity.cpp

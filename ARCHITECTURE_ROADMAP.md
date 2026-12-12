@@ -27,7 +27,7 @@
 
 - **规模**：19 个月 / 316 commits / 单人。引擎 11.2k 行（62 头 + 56 实现），编辑器 12.5k 行（72 文件），扫描器 1.0k 行，Runtime ~100 行。
 - **最大文件**：`Editor/mainwindow.cpp` 1,966 行、`Editor/inspector.cpp` 1,270 行（审计已标记职责过载，属实）。
-- **测试**：✅ **122 用例 / 1225 断言**（`Tests/`，doctest + ctest，`BUILD_TESTS=ON`），MSVC 与 MinGW 双工具链验证；CI 在 `test` job（Linux headless）与四平台构建 job 各跑一次。
+- **测试**：✅ **144 用例 / 1615 断言**（`Tests/`，doctest + ctest，`BUILD_TESTS=ON`），MSVC 与 MinGW 双工具链验证；CI 在 `test` job（Linux headless）与四平台构建 job 各跑一次。
 - **CI**：`check-reflection`（BUILD_TOOLS=ON 生成后 `git diff --exit-code`）+ Windows MSVC / Windows MinGW / Linux GCC / macOS Clang 四平台编译打包。设计是干净的。
 - **反射**：`SHIT_REFLECT(BlackList)` 注解 + libClang 扫 AST → `.gen.h`（30 个已入库，靠 CI 防漂移）。`ComponentRef<T>` 被识别为引用字段并用 64 位 UUID 序列化——**这是全项目最接近 Unity 的一处设计**（`Engine/include/ShitEngine/GameObject/ComponentRef.h`）。
 - **对象模型**：`GameObject` 持有 `unordered_map<uint32_t typeId, unique_ptr<Component>>`（Phase 1.2）；删除走「延迟删除 + 墓碑 + 先搬出再回调」；`Scene::m_generation` 代数驱动编辑器同步。
@@ -52,7 +52,7 @@
 | 6 | 脚本运行时 + 热重载 | Mono → IL2CPP / ALC | C++ DLL 全量重建 + 全场景重建 | — | P2 |
 | 7 | 编辑器增量同步 / 撤销 | 脏标记 + 动作式 `Undo.RecordObject` | 每帧全量回读 + 整场景快照对 | 中（脚本组件多了会明显卡） | P2 |
 | 8 | 渲染 | SRP + Shader | SDL_Renderer 固定管线 | **无** | P3 |
-| 9 | 测试与可观测性 | 完整测试套件 + Profiler | ✅ 122 用例 / 1225 断言；仍无剖析设施 | 中（互操作必须有测试） | **P0** |
+| 9 | 测试与可观测性 | 完整测试套件 + Profiler | ✅ 144 用例 / 1615 断言；仍无剖析设施 | 中（互操作必须有测试） | **P0** |
 
 > **关键排序结论：第 1/2/3/9 条必须在 C# 之前完成，第 4/5 条紧随其后；第 8 条（渲染后端）与 C# 完全无关，先抽接口不换后端即可，别让它挤占 C# 的窗口期。**
 
@@ -94,7 +94,7 @@ struct TypeInfo {
 > 2. **访问器由 `TypeInfoBuilder` 从成员指针自动安装，扫描器一行未改**。原设计让 Scanner 把 `read`/`write` 写进 `.gen.h`——那会让 30 个已提交的生成文件全部重写、插件侧全部重扫。生成代码里本来就有成员指针，信息完整，在 builder 里用 `FieldKindOf<M>()` 编译期推导反而更安全。**实测强制重扫后 30 个 `.gen.h` 逐字节相同。**
 > 3. **`kind` 拆得比原设计细**。原设计把数值统一成 `Scalar`，实际拆成 `Int32`/`Int64`/`UInt32`/`UInt64`/`Float`/`Double`——因为 `kind` 同时是检查器控件选择器（1.8）和 JSON 输出宽度的依据，`int` 与 `long long` 的 SpinBox 范围不同、写回宽度也不同。
 >
-> 另外 `Container` / `AssetRef` 两种 kind **尚未实现**（1.6 / 1.7 待做），当前枚举里没有它们。
+> 另外 `Container` / `Struct` / `AssetRef` 三种 kind 在 1.6 / 1.7 已补齐，见下方各自的落地记录。
 
 **现状证据**（以下为 Phase 1.4 之前的状况，留档对照）
 - `TypeInfo.h:47-64`：`GetFieldPtr / GetValue / SetValue` 全是 `base + offset` + `memcpy`
@@ -119,7 +119,9 @@ enum class FieldKind : std::uint8_t {
     String, Vector2, Color, Rect,
     Enum,          // 底层按 4 字节整数；常量表在 TypeInfo::enumValues
     ComponentRef,  // ComponentRef<T>，值 = 目标组件 UUID
-    // Container / AssetRef 尚未实现（Phase 1.6 / 1.7）
+    AssetRef,      // 资产引用（1.7）：值形状与 String 相同，今天存路径
+    Container,     // vector<T>（1.6）：值 = FieldValue::elements
+    Struct,        // 反射聚合体（1.6）：值 = FieldValue::members
 };
 
 // 与内存布局无关的中立载体：托管字段的值不在 C++ 对象内存里
@@ -148,8 +150,8 @@ struct FieldInfo {
 
 **立刻回本**
 1. 三份白名单 → 一份（字段 + 属性各一份入口，共用 `FieldValue` 通道），`AUDIT.md` 的 S3（堆破坏）/S7（`SDL_FRect` 静默不落盘）/S8（异常穿透）三个同根缺陷一起消失。
-2. `Container` 落地后可以退役全部「字符串载体」，`Tilemap/Animator/AnimationComponent` 三个组件不再手写解析/反向同步/长度校验（`AUDIT.md` §2.1 认定的「最高杠杆重构」）。
-3. 检查器已经退化成「`FieldKind` → 控件」的单条 `switch`（1.5 完成），组件页/系统页/属性行共用一套；1.8 把它再变成**可注册表**，加新类型连 `switch` 都不用改（Unity `PropertyDrawer` 的等价物）。
+2. **`Container` 已落地（1.6）**，三处「字符串载体」全部退役：`Tilemap/Animator/AnimationComponent` 不再手写解析/反向同步/长度校验（`AUDIT.md` §2.1 认定的「最高杠杆重构」已兑现）。
+3. 检查器已退化成「`FieldKind` → 控件」的单条 `switch`（1.5），并进一步变成**可注册表**（1.8）：加新类型连 `switch` 都不用改（Unity `PropertyDrawer` 的等价物）。1.7 的 `AssetRef` 与 1.6 的 `Container` 控件都只是各注册一行工厂。
 4. **C# 字段自动获得检查器编辑 / 撤销 / 序列化，一行检查器代码都不用写。**
 
 ---
@@ -243,7 +245,7 @@ typedef struct ShitApiTable {
 | **D1** | **托管运行时形态** | ①CoreCLR + hostfxr（JIT，可热重载）②NativeAOT（无 JIT，不可热重载，导出体积小）③Mono（已停更，排除） | **编辑器与桌面运行时用 ①CoreCLR**，目标框架 **`net10.0`（LTS，你本机已是 10.0.301 SDK / 10.0.9 运行时）**；导出时提供 ②NativeAOT 作为可选「免运行时」发布路径。**不要一开始就做双轨**，先只有 CoreCLR。 |
 | **D2** | **C# 首发平台** | ①四平台一起（Win/Linux/macOS 编译 + 导出）②只 Windows（编辑器 + Runtime），其他平台继续 C++ 插件 | **②只 Windows 首发**。单人开发，跨平台托管宿主的 CI/打包成本很高（`actions/setup-dotnet` ×3 + 各平台自包含运行时 ≈ +60MB/包）。接口层（C ABI + hostfxr）本来就是跨平台的，后补不返工。 |
 | **D3** | **组件类型身份** | ①保持 `type_index` + codegen C++ 代理 ②改稳定 `TypeId`（§3.1） | **②**。①会把 C++ 工具链塞进脚本创作循环，等于放弃热重载。 |
-| **D4** | **资产引用** | ①路径字符串（现状）②GUID + `.meta` | **②是你的终局，但不必先于 C#**。在 §3.2 里先把 `FieldKind::AssetRef` 建出来（今天内部存路径），GUID 化时只换实现、不碰 C# 字段写法。**顺序：FieldKind → C# → 资产数据库。** |
+| **D4** | **资产引用** | ①路径字符串（1.7 现状：`AssetRef` 已建但内部存路径）②GUID + `.meta` | **②是你的终局，但不必先于 C#**。`FieldKind::AssetRef` 与 `FieldMeta::assetType` 已建好（1.7），GUID 化时只换 `ReadRawValue`/`WriteRawValue` 的实现、不碰 C# 字段写法。**顺序：FieldKind → C# → 资产数据库。** |
 | **D5** | **测试门槛** | ①继续人工验证 ②引入 doctest + ctest + CI test job | **②，且必须在 §3.1/§3.2 重构之前落地**。你要动的是对象身份和序列化内核，没有测试网等于闭眼改承重墙。这是本评审唯一「无脑照做」的决策。 |
 
 ---
@@ -257,7 +259,7 @@ typedef struct ShitApiTable {
 | # | 动作 | 验收 | 状态 |
 |---|------|------|------|
 | 0.1 | 引入 **doctest**（header-only，零依赖负担）+ `ctest`，CI 加 `test` job | `ctest` 在四平台绿 | ✅ 完成：`Tests/` + `BUILD_TESTS`（默认 ON）+ `testPresets`；CI 新增独立 `test` job，四平台构建 job 各跑一次 `ctest` |
-| 0.2 | 首批用例：反射 `offset/size` 与 `offsetof/sizeof` 一致；`.scene`/`.prefab`/`.anim` 往返；固定步循环语义（60Hz / 单帧最多 3 步 / 暂停）；`ResourceManager` 懒加载/失败重试 | ≥20 个用例 | ✅ 完成：**122 用例 / 1225 断言**，覆盖反射一致性、字段语义契约、检查器契约、序列化往返、固定步时序、对象模型语义、资源路径（`.anim` 往返待补） |
+| 0.2 | 首批用例：反射 `offset/size` 与 `offsetof/sizeof` 一致；`.scene`/`.prefab`/`.anim` 往返；固定步循环语义（60Hz / 单帧最多 3 步 / 暂停）；`ResourceManager` 懒加载/失败重试 | ≥20 个用例 | ✅ 完成：**144 用例 / 1615 断言**，覆盖反射一致性、字段语义契约、检查器契约、容器与旧格式迁移、序列化往返、固定步时序、对象模型语义、资源路径（`.anim` 往返待补） |
 | 0.3 | 合并两份字段序列化白名单为一个内部 `FieldCodec`（**过渡态**，Phase 1 会被 accessor 取代） | 行为等价，S3/S7/S8 消除 | ✅ 完成：`Shit::FieldCodec`（`ToJson`/`FromJson`/`ShouldSerialize`），统一 size 守卫 + 不抛异常 + 严格对称 |
 | 0.4 | `.scene` 读取并校验 `version`；高于引擎版本时**明确报错拒绝**而非静默误解析 | `SceneSerializer.cpp` 前置校验 | ✅ 完成：`checkVersion()` 前置于 `fromJson` / `LoadSceneFromFile` / 编辑器 `openScenePath` 三处 |
 | 0.5 | **修文档漂移**：`AGENTS.md` / `CLAUDE.md` 里写的 `SHIT_CLASS` / `SHIT_FIELD` **宏根本不存在**（实测代码里 0 处；真实机制是 `SHIT_REFLECT(BlackList)` 自动反射全部字段 + `SHIT_META(Disable)` 排除） | 已修 | ✅ 已完成（`AGENTS.md` 5 处 + `CLAUDE.md` 5 处 + `ROADMAP.md` 2 处） |
@@ -281,13 +283,13 @@ typedef struct ShitApiTable {
 | 1.3 | `TypeRegistry` 存储改 `vector<unique_ptr<TypeInfo>>`（彻底消除地址不稳定） | 1.1 | ✅ |
 | 1.4 | `FieldInfo` 加 `kind` + `read`/`write` accessor；Scanner 生成 native 实现 | 0.3 | ✅ 见下（实现方式与原计划不同） |
 | 1.5 | `Prefab` / `SceneSerializer` / `Inspector` / `UndoStack` 全部改走 accessor | 1.4 | ✅ 见下 |
-| 1.6 | `FieldKind::Container`（`vector<T>`）→ 退役 `m_gridData` / `m_animatorData` / `m_clipsData` 三处字符串载体 | 1.4 | ⏳ |
-| 1.7 | `FieldKind::AssetRef`（内部仍存路径，为 GUID 化留口） | 1.4 | ⏳ |
-| 1.8 | 检查器字段控件改**可注册表**（`FieldKind`/类型名 → 控件工厂），替代 if-else 链 | 1.4 | ⏳ |
+| 1.6 | `FieldKind::Container`（`vector<T>`）→ 退役 `m_gridData` / `m_animatorData` / `m_clipsData` 三处字符串载体 | 1.4 | ✅ 见下 |
+| 1.7 | `FieldKind::AssetRef`（内部仍存路径，为 GUID 化留口） | 1.4 | ✅ 见下 |
+| 1.8 | 检查器字段控件改**可注册表**（`FieldKind`/类型名 → 控件工厂），替代 if-else 链 | 1.4 | ✅ 见下 |
 
-**验收**：`ctest` 全绿；三处字符串载体删除；检查器无 `typeName == "..."` 硬编码；`.scene` 往返用例覆盖容器与引用。
+**验收（已全部满足）**：`ctest` 全绿（144/1615）；三处字符串载体已删除；检查器无 `typeName == "..."` 硬编码（控件按 `FieldKind` 查注册表）；`.scene` 往返用例覆盖容器、引用与旧格式迁移。
 
-**进度：1.1 / 1.2 / 1.3 / 1.4 / 1.5 已完成**。落地时与原计划的差异与额外收益：
+**进度：Phase 1 全部完成（1.1 – 1.8）**。落地时与原计划的差异与额外收益：
 
 - **`typeId` 的分配不是"注册时才有"**：组件可能在反射表初始化之前就挂载（插件早期挂载、编辑器早期初始化、测试夹具）。若那时 `typeId` 返回 0，`GameObject` 的组件键会全塌进同一个桶。实现改为**惰性预分配 + 记账**（`m_orphanTypeIds` / `m_stableIdsByName`），注册时沿用预分配 ID。三条不变量：未注册也有非零 ID、同一类型始终同 ID、注册前后 ID 一致。
 - **热重载身份保持**（原计划未提，但 C# 的 Phase 3.5 强依赖）：`qualifiedName → typeId` 是一份**永不清理**的账本，插件 DLL 卸载再加载后 `typeid` 地址全变，但同名类型能拿回原 ID——已加载场景里的组件不会因为一次热重载就失去类型身份。重复注册则就地更新 `TypeInfo`（地址不变）并保留原 ID。
@@ -332,6 +334,51 @@ typedef struct ShitApiTable {
 - **只读判定加了一条来源**。此前只看 `FieldMeta::readOnly`；现在 `readOnly = meta->readOnly || !f.write`。少了后半条，无 setter 的属性 / 不透明类型会被渲染成可编辑控件，用户的输入被 `WriteValue` 返回 `false` 后**静默丢弃**——看起来能改，实际改不动，比只读更糟。
 
 **测试**：新增 `Tests/test_inspector_contract.cpp`，6 个用例 / 218 条断言。核心一条是**对引擎里每一个可编解码字段做「读→写→读」全量往返**，要求值逐字节不变（浮点用 `==` 而非 `Approx`——往返是同一个值的搬运，任何偏差都说明读写宽度或类型不对称）。其余覆盖：检查器每种控件产出的 `FieldValue` 形状都能写回真实引擎字段、不可写字段被正确识别、属性代理的读写与 getter/setter 等价、检查器写值路径与序列化路径产出相同状态、枚举字段的当前值必须在常量表里（否则下拉显示假值）。总数从 116 用例 / 1007 断言升至 **122 用例 / 1225 断言**，MSVC 与 MinGW 双工具链各跑一遍全绿。
+
+**1.6 落地记录：容器字段，以及它顺手翻出来的三个坑**
+
+1.6 是三件里唯一真正动引擎内核的一项，也是唯一有**数据迁移风险**的一项。
+
+- **容器不是"新的定长类型"，而是"没有定长表示"**。`FieldKindSize(Container)` 刻意返回 0，`MakeRawFieldAccessors` 因此永远拒绝为容器生成裸内存访问器——这是对的：对 `std::vector` 做 `memcpy` 会双重释放。容器的访问器只能由 `TypeInfoBuilder` 从成员指针安装（那里有完整的编译期类型信息），走真构造/真赋值。
+
+- **标量容器与聚合容器是两条不同的访问器路径**。`vector<int>` 的元素可以直接用 `FieldValueFromNative` 转；`vector<AnimatorState>` 不行——元素的每个成员类型都不同，必须先查到 `TypeInfo` 再逐字段读写。所以拆成 `SetScalarElementAccessors` 与 `SetReflectedElementAccessors`。后者在**每次读写时**按名查 `TypeRegistry`，而不是在注册时缓存 `TypeInfo*`——类型表在热重载时会就地更新内容，缓存指针会指向旧数据。
+
+- **直接嵌套容器刻意不支持**（`vector<vector<int>>` 降为 `Unknown`）。字段只带一层元素描述符（`elementKind` / `elementTypeName`），多层嵌套需要把描述符改成递归结构才能正确编解码。**半支持比不支持更危险**：能读出来、写不回去，数据静默丢失。注意"结构体成员是容器"（`AnimatorTransition::conditions`）**不受此限制**——每个字段自带自己的描述符，层级由 `TypeRegistry` 解析。
+
+坑一：**扫描器在静默丢弃反射头**。`AnimationClip.h` 一直没能生成 `.gen.h`，但它被计入统计的"含反射标记的 28 个文件"里——既没有 error 也没有 gen 输出。根因是它**没有 `#include "../Reflection/Macros.h"`**：`SHIT_REFLECT` 未定义，libclang 把整个文件解析失败，静默跳过。顺带发现扫描命令行也**没有传 `nlohmann/json` 的 include 路径**（该头是唯一直接 `#include <nlohmann/json.hpp>` 的反射头）。两处都补上后 35 个类型全部生成。
+
+坑二：**扫描器一刀切跳过所有模板字段**。1.4 之前这是对的（模板不可序列化），但 1.6 让 `std::vector<T>` 变成一等公民，于是这个过滤器必须放行 `std::vector<...>`。放行后 libclang 给出的类型拼写其实是**完整正确的**（`std::vector<AnimFrame>`），并不是审计 S3 说的"退化成 int"——那条退化只在 libclang 完全解析失败时才出现。
+
+坑三：**`typeid().name()` 在 MSVC 上带 `struct` 前缀**。`FieldInfo::elementTypeName` 若原样保存 demangle 结果，MSVC 下是 `"struct Shit::AnimatorState"`，`TypeRegistry::Get` 查不到 → 容器元素读出来是**空对象**（不崩溃、不报错，所有聚合元素字段消失）。表现是 MinGW 测试全绿、MSVC 全红，极难定位。现在统一存**裸名**（`StripNs` 递归剥 `struct `/`class `/`enum `/`Shit::`），并加了一条 `elementTypeName` 必须能被 `TypeRegistry::Get` 命中的用例锁死。
+
+**1.6 的向后兼容层**（原计划完全没提，但没有它就是丢用户数据）：三处载体退役是**破坏性格式变更**——旧 `.scene` 里是 `m_gridData` / `m_animatorData` / `m_clipsData`，新代码只认容器字段。不做迁移的话，打开旧场景**不报错、不崩溃**，只是动画与瓦片静默消失。迁移放在 `Prefab::FromJson`（序列化层），组件不需要知道旧格式长什么样——否则每退役一处载体，组件类里就永久留下一份历史遗留解析代码。转换后旧键被**删除**，因此再保存写出的就是新格式，迁移只发生一次。实测三个真实旧场景（`TilemapTest` / `AnimatorTest` / `AnimationTest`）全部正确迁移：8×6=48 个瓦片、3 状态/3 参数/4 转换（含 `fromState=-1` 的任意状态转换与全部嵌套条件）、2 个剪辑（含 4 帧序列）逐项完好，且重新保存后旧键彻底消失。
+
+**1.7 落地记录：资产引用只立语义，不动编码**
+
+- **`AssetRef` 的载荷就是 `std::string`**，`FieldValue::kind` 也**返回 `String`**。刻意不在值里打 `AssetRef` 标记：`FieldValue` 是"值"，`AssetRef` 是"字段语义"，后者已由 `FieldInfo::kind` / `FieldMeta::assetType` 承载。若值里也标记，`FieldValueToNative<std::string>`（只认 `String`）会把这些字段的写回全部拒绝——**读得出写不回**，比不标记严重得多。
+
+- **提升由元数据驱动，不是"所有字符串都算资产"**：`TypeInfoBuilder::Register<T>()` 里扫一遍 `FieldMeta::assetType`，非 `None` 才把 `kind` 提成 `AssetRef`。`UIText::m_text`（纯文本）仍是 `String`，它自己的 `m_fontPath` 才是 `AssetRef`——这条有专门用例。
+
+- **检查器改为"声明优先、命名兜底"**：`pathSpecForAssetType` 先看注解，没有才退回 `pathSpecForFieldName` 的名字关键字猜测。这是把"猜"换成"声明"的实际收益：字段改名（`m_faceImage`）不再让控件从"拖拽 + 浏览"退化成纯文本框。
+
+- **`assetType` 直接写进 `.gen.h`**（扫描器原样透传结构化 `SHIT_META`），因此已标注的 5 个字段：`SpriteRenderer::m_texturePath`、`Tilemap::m_texturePath`、`AudioSource::m_audioPath`、`UIText::m_fontPath`、`UITextInput::m_fontPath`。
+
+**1.8 落地记录：控件注册表，以及它顺手修掉的一个撤销缺陷**
+
+- **`switch` 链变成运行时表**：新增 `Editor/fieldwidgets.{h,cpp}`，`registerFieldWidget(kind, factory)` → `fieldWidgetFactoryFor(kind)`。检查器里再也没有 `switch` / `case`——它只构造一个 `FieldEditContext`（已封装好 `write` / `mutate` / `commit` 三个动作）然后查表。1.7 的 `AssetRef` 与 1.6 的 `Container` 控件都是**各注册一行**接进去的，检查器一行没改——这就是 1.8 的验收标准本身。
+
+- **为什么把 `write`/`mutate`/`commit` 预封装而不是让工厂自己拼**：三者都夹着撤销栈的 begin/commit 与宿主 `onFieldChanged` 通知，顺序错了就是"改了值但撤销栈没拍到改前状态"或"引擎状态没重建"。这类时序只应写一次。
+
+- **顺手修掉一个既有缺陷**：`RefFieldWidget` 此前在 `m_field.WriteValue(...)` **之后**才调 `onChanged()` 发撤销信号，于是撤销栈的 before 快照拍到的是**改后**状态，begin 与 commit 相等 → **组件引用字段的修改从来不进撤销栈**。现在改为经 `ctx.write`（begin 在写值前），引用字段的修改可以正常 `Ctrl+Z` 了。这不是 1.8 的目标，是重构时被迫看清时序才发现的。
+
+- **容器控件刻意是只读摘要**（`N 个元素: a, b, c …`）。可编辑的列表 UI 需要"增删元素 + 逐元素展开表单"，那不是 `QFormLayout` 一行能容纳的东西（Unity 用的是可折叠 ReorderableList）。刷图/剪辑这类实际编辑已有专用面板（视口刷图工具 / AnimationDock / AnimatorDock）。**关键是绝不渲染成可编辑控件**：容器没有定长载荷，写回要整段替换，让用户在单行文本框里编辑 JSON 会绕过所有校验。
+
+**1.6/1.7/1.8 的测试**：新增 `Tests/test_container.cpp`（16 用例），覆盖容器 kind/访问器、旧载体字段已移除、标量元素类型、聚合元素逐字段编解码、嵌套容器（转换条件）、Animator 三张表整体往返、AnimationComponent 剪辑往返（含帧数组）、拒绝形状不匹配 JSON、空容器往返、元素类型名跨编译器稳定、以及完整的旧格式迁移组（含"迁移后旧键消失"与"损坏载体不崩溃"）。另在 `test_field_kind.cpp` 补 4 条 `AssetRef` 用例，在 `test_field_codec.cpp` 补 2 条容器往返用例。总数从 122 用例 / 1225 断言升至 **144 用例 / 1615 断言**，MSVC 与 MinGW 双工具链各跑一遍全绿。
+
+
+**1.6 留下的 3 处 `typeName ==` 不是白名单回潮**：`Prefab.cpp` 的迁移层里有 `typeName == "Tilemap"` / `"AnimationComponent"` / `"Animator"` 三处比较。它们与 1.4 删掉的两份重复白名单**性质不同**：那两份回答的是「这个字段怎么读写」（每加一种字段类型都要改，必须收敛到 `FieldKind`），这三处回答的是「这个类型**曾经**用过什么旧键名」（一次性历史事实，不会随新字段类型增长）。把它塞进 `FieldKind` / `FieldMeta` 反而更糟——引擎内核会永久携带一份只服务旧存档的迁移表。**迁移层是唯一应该知道旧格式的地方**，组件与 `FieldKind` 都不该知道。（另有 `inspector.cpp` 的两处 `TransformComponent`/`CameraComponent` 比较，见上面 1.5 的说明，那属编辑器策略。）
+
+**1.6 未做的事**：`vector<vector<T>>`（直接嵌套容器）不支持，理由见上。真要支持需要把元素描述符改成递归结构，届时 `FieldInfo` 会多一个指向自身的子描述符——留到有实际需求时再做。
 
 **1.5 未做的事**：`Editor/inspector.cpp` 仍有两处 `typeName == "TransformComponent"` / `"CameraComponent"` 比较（`removeComponentFromObject` 里的基础设施拒删判断）。这不是类型白名单——它是**编辑器策略**（哪些组件不允许移除），不是"这个字段怎么读写"。等 1.8 的控件注册表落地时可以顺带做成策略表，但不应为了"消灭字符串"而把它硬塞进 `FieldKind`。
 
@@ -390,7 +437,7 @@ public float Speed { get; set; }        // 属性与字段都支持——C# 侧�
 
 | # | 动作 | 对应轴 |
 |---|------|--------|
-| 4.1 | 资产数据库：GUID + `.meta` + 引用重写（`FieldKind::AssetRef` 已留口） | 5 |
+| 4.1 | 资产数据库：GUID + `.meta` + 引用重写（`FieldKind::AssetRef` + `FieldMeta::assetType` 已留口，见 1.7） | 5 |
 | 4.2 | 撤销栈从「整场景快照」→「动作式记录」（`Undo.RecordObject` 等价物） | 7 |
 | 4.3 | 检查器增量刷新（现在每帧全量回读，脚本组件多了会明显卡） | 7 |
 | 4.4 | 渲染后端抽象（`IRenderBackend`），为将来换后端留口 | 8 |

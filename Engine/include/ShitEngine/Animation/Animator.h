@@ -23,12 +23,17 @@ namespace Shit
     };
 
     /// 动画参数（可序列化）
-    struct SHIT_API AnimatorParameter {
-        std::string name;
-        AnimatorParamType type = AnimatorParamType::Float;
-        float floatValue = 0.0f;   ///< Float 当前值
-        bool boolValue = false;    ///< Bool 当前值 / Trigger 触发标志
-    };
+	///
+	/// Phase 1.6：带反射注解，作为 `std::vector<AnimatorParameter>` 的元素。
+	/// `type` 是枚举 → 落盘为整数（与旧载体 JSON 的 `"type":0` 形状一致）。
+	struct SHIT_API SHIT_REFLECT(BlackList) AnimatorParameter {
+		SHIT_REFLECT_BODY(AnimatorParameter)
+	public:
+		std::string name;
+		AnimatorParamType type = AnimatorParamType::Float;
+		float floatValue = 0.0f;   ///< Float 当前值
+		bool boolValue = false;    ///< Bool 当前值 / Trigger 触发标志
+	};
 
     /// 条件类型（转换求值）；以 int 存 JSON 载体，无需反射
     enum class AnimatorConditionType : int {
@@ -40,17 +45,29 @@ namespace Shit
     };
 
     /// 转换的单个条件（引用参数名）
-    struct SHIT_API AnimatorTransitionCondition {
-        std::string parameter;               ///< 参数名
-        AnimatorConditionType type = AnimatorConditionType::FloatGt;
-        float threshold = 0.0f;              ///< Float 阈值
-        bool boolValue = false;              ///< Bool 期望值
-    };
+	///
+	/// Phase 1.6：带反射注解，作为 `AnimatorTransition::conditions` 的元素。
+	struct SHIT_API SHIT_REFLECT(BlackList) AnimatorTransitionCondition {
+		SHIT_REFLECT_BODY(AnimatorTransitionCondition)
+	public:
+		std::string parameter;               ///< 参数名
+		AnimatorConditionType type = AnimatorConditionType::FloatGt;
+		float threshold = 0.0f;              ///< Float 阈值
+		bool boolValue = false;              ///< Bool 期望值
+	};
 
 /// 状态机节点（可序列化）
-	struct SHIT_API AnimatorState {
+	///
+	/// Phase 1.6：本结构带反射注解，作为 `std::vector<AnimatorState>` 的元素参与
+	/// 容器序列化。`clip` 是运行时缓存（从 .anim 文件加载）→ `SHIT_META(Disable)`
+	/// 排除，否则会把整个剪辑内嵌进 .scene（体积暴涨且与 .anim 资产失去同步）。
+	struct SHIT_API SHIT_REFLECT(BlackList) AnimatorState {
+		SHIT_REFLECT_BODY(AnimatorState)
+	public:
 		std::string name;         ///< 状态名
+		SHIT_META(Disable)
 		AnimationClip clip;       ///< 运行时剪辑缓存（从 .anim 文件加载，不入序列化）
+		SHIT_META(({.assetType = AssetType::Animation}))
 		std::string assetPath;    ///< 引用的 .anim 资产路径（序列化字段；空 = 旧场景内嵌 clip，向后兼容）
 		bool isEntry = false;     ///< 是否入口状态（onStart 优先进入）
 		float graphX = 0.0f;      ///< 状态机图节点 X（编辑器布局用，随 .scene 保存）
@@ -58,12 +75,19 @@ namespace Shit
 	};
 
     /// 状态间转换（可序列化；同一状态可有多条，按序求值）
-    struct SHIT_API AnimatorTransition {
-        int fromState = -1;                 ///< 源状态索引（-1 = 任意）
-        int toState = -1;                   ///< 目标状态索引
-        std::vector<AnimatorTransitionCondition> conditions;  ///< 全部满足才切换
-        float exitTime = 0.0f;              ///< 保留：切换延迟（秒），当前实现立即切换
-    };
+	///
+	/// Phase 1.6：带反射注解，作为 `std::vector<AnimatorTransition>` 的元素。
+	/// `conditions` 本身是 `vector<AnimatorTransitionCondition>`——**这没问题**：
+	/// 不支持的只是"容器的元素直接又是容器"（`vector<vector<T>>`），而这里是
+	/// "结构体成员是容器"，每个字段各自带描述符，层级由 TypeRegistry 解析。
+	struct SHIT_API SHIT_REFLECT(BlackList) AnimatorTransition {
+		SHIT_REFLECT_BODY(AnimatorTransition)
+	public:
+		int fromState = -1;                 ///< 源状态索引（-1 = 任意）
+		int toState = -1;                   ///< 目标状态索引
+		std::vector<AnimatorTransitionCondition> conditions;  ///< 全部满足才切换
+		float exitTime = 0.0f;              ///< 保留：切换延迟（秒），当前实现立即切换
+	};
 
     /**
      * @brief 动画状态机 / Animator（P28）
@@ -127,7 +151,10 @@ namespace Shit
         bool removeTransition(int index);
 
         // ── 序列化载体 ──
-        /// 把当前 states/params/transitions 同步到 m_animatorData（编辑器修改后调用）
+        /// 以 m_states/m_params/m_transitions 重建运行时动画（编辑器/脚本修改后调用）
+        ///
+        /// Phase 1.6 起这三个容器**本身就是**反射字段，不再有"同步到 JSON 字符串"
+        /// 这一步；本函数只负责递增数据代数（编辑器据此重建状态机图）。
         void syncData();
 
         // ── 运行时查询 ──
@@ -138,26 +165,21 @@ namespace Shit
     private:
         /// 进入状态：构建 Animation 并重置时间
         void enterState(int index);
-        /// 解析 m_animatorData 到内部容器
-        void parseData();
-        /// 数据变化统一入口：重建 + 同步载体
+        /// 数据变化统一入口：递增代数 + 刷新只读展示字段
         void notifyDataChanged();
         /// 把当前帧源矩形写回 SpriteRenderer
         void applyCurrentFrame();
         /// 检查一条转换是否满足
         bool checkTransition(const AnimatorTransition& t) const;
 
-        // 反射字符串载体（JSON：states / params / transitions）
-        // 注意：不能标 readOnly——readOnly 字段会被 Prefab 序列化跳过，导致状态机数据丢失
-        SHIT_META(({.displayName = "Animator Data", .tooltip = "状态机序列化载体（JSON），由编辑器维护"}))
-        std::string m_animatorData;
-
-        // 运行时（Disable 不入反射）
-        SHIT_META(Disable)
+        // Phase 1.6：状态机三张表直接作为容器字段持久化（此前是 string 载体
+        // m_animatorData，JSON 由手写 stateToJson/parameterToJson 维护）。
+        // 元素类型都是反射聚合体（带 SHIT_REFLECT_BODY），因此判为 Container + Struct。
+        SHIT_META(({.displayName = "States", .tooltip = "状态列表", .readOnly = true, .serializeAlways = true}))
         std::vector<AnimatorState> m_states;
-        SHIT_META(Disable)
+        SHIT_META(({.displayName = "Parameters", .tooltip = "参数列表", .readOnly = true, .serializeAlways = true}))
         std::vector<AnimatorParameter> m_params;
-        SHIT_META(Disable)
+        SHIT_META(({.displayName = "Transitions", .tooltip = "状态转换列表", .readOnly = true, .serializeAlways = true}))
         std::vector<AnimatorTransition> m_transitions;
 
         SHIT_META(Disable)
