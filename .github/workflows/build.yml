@@ -97,6 +97,39 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
 
+  # ── C# 脚本 SDK / 宿主（托管侧）──
+  # 独立 job 的理由：托管侧是**完全独立的 .NET 工程**，不参与 CMake 构建。
+  # 平台构建 job 里 CMake 只在「恰好找到 .NET SDK + win-x64 host pack」时
+  # 才会顺带构建宿主；Linux/macOS runner 通常没有，于是该 target 直接跳过，
+  # 托管侧代码在 CI 上**一行都没编过**也不会红。这个 job 补上这个洞。
+  #
+  # setup-dotnet@v4 是必需的：runner 预装的 SDK 版本随镜像漂移
+  # （windows-2025 实测是 9.0.x），而 Directory.Build.props 锁的是 net10.0。
+  # 不钉住版本就会出现「本地能编、CI 报 NETSDK1045」。
+  dotnet:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # SDK 本体零警告门槛（TreatWarningsAsErrors 已在 Directory.Build.props 开启，
+      # 因此"能构建"就等于"零警告"）。
+      - name: Build ShitEngine.Scripting (zero-warning gate)
+        run: dotnet build Scripting/src/ShitEngine.Scripting/ShitEngine.Scripting.csproj -c Release --nologo
+
+      # 跨语言契约测试：C++ 侧 FieldKind / AssetType / KeyCode 的数值镜像。
+      # 这些数值是二进制契约，C++ 加一项而托管侧忘了改时，编译期毫无错误可言，
+      # 只能靠这里逐个写死数字的断言拦住"静默串类型"。
+      - name: Run managed tests
+        run: >
+          dotnet test Scripting/tests/ShitEngine.Scripting.Tests/ShitEngine.Scripting.Tests.csproj
+          -c Release --nologo --verbosity normal
+
   # ── Windows (MSVC) ──
   build-windows:
     runs-on: windows-2025
@@ -118,6 +151,17 @@ jobs:
         with:
           version: '6.8.*'
           cache: true
+
+      # .NET 10 必须显式装：本 job 会通过 CMake 构建 C# 脚本宿主
+      # （Scripting/src/ShitScriptHost.Native），而它要 `dotnet build` 一个
+      # net10.0 的托管工程。runner 预装的是 9.0.x —— CMake 的探测只看
+      # 「dotnet 在不在 + 有没有 win-x64 host pack」，两者 9.0.6 都满足，
+      # 于是 target 会被创建，然后在 POST_BUILD 阶段报 NETSDK1045。
+      # 装成 10.0.x 后宿主才真正被编出来，SDK 包才会带上宿主四件套。
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Configure CMake
         run: |
