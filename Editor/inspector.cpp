@@ -284,7 +284,7 @@ void Inspector::setGameObject(Shit::GameObject *object)
     object->forEachComponent([this](Shit::Component *component) {
         if (!component) return;
 
-        const Shit::TypeInfo *typeInfo = Shit::TypeRegistry::Get(std::type_index(typeid(*component)));
+        const Shit::TypeInfo *typeInfo = component->getTypeInfo();
         if (!typeInfo || typeInfo->fields.empty())
             return; // 无反射元数据（如编辑器自定义 Behavior），跳过
 
@@ -441,7 +441,7 @@ bool Inspector::findFileDropTarget(const QString &filePath, Shit::Component **ou
     const Shit::FieldInfo *hitField = nullptr;
 
     m_object->forEachComponent([&](Shit::Component *comp) {
-        const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*comp)));
+        const Shit::TypeInfo *ti = comp->getTypeInfo();
         if (!ti) return;
         for (const auto &field : ti->fields) {
             // Phase 1.5：按 FieldKind 判定而不是比类型名——托管组件的 string 字段
@@ -682,7 +682,10 @@ void Inspector::buildSceneSystemPanel()
             fieldHeader->setStyleSheet("font-size: 11px; color: #7a8a9a; padding: 2px 0;");
             fieldsFormLayout->addRow(fieldHeader);
 
-            const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*sys)));
+            // System 不是 Component，没有 getTypeInfo() —— 按它自己的稳定 typeId 反查。
+            // （System 没有托管对等物：托管脚本只能做组件，做不了系统，所以这里
+            //  不存在"一个 C++ 类服务 N 个类型"的问题，按 typeId 查就够了。）
+            const Shit::TypeInfo *ti = Shit::TypeRegistry::GetById(sys->getTypeId());
             if (ti) {
                 for (const auto& field : ti->fields) {
                     addSystemFieldRow(field, sys);
@@ -964,7 +967,7 @@ void Inspector::addComponentToObject(const Shit::TypeInfo *type)
 void Inspector::removeComponentFromObject(Shit::Component *component)
 {
     if (!component || !m_object) return;
-    const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*component)));
+    const Shit::TypeInfo *ti = component->getTypeInfo();
     if (!ti) return;   // 无反射元数据（不可达：组件头只对反射类型渲染）
 
     // 基础设施拒删（与场景树"scene_camera 拒删"同语义）：

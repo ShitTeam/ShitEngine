@@ -127,7 +127,7 @@ QMimeData *SceneTreeModel::mimeData(const QModelIndexList &indexes) const
     QList<std::pair<quint64, QString>> refs;
     if (Shit::GameObject *go = objectFromPath(path)) {
         go->forEachComponent([&refs](Shit::Component *comp) {
-            const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*comp)));
+            const Shit::TypeInfo *ti = comp->getTypeInfo();
             refs.append({ comp->getUuid(),
                           ti ? QString::fromStdString(ti->name) : QString() });
         });

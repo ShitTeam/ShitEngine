@@ -36,7 +36,11 @@ namespace {
 /// 引擎可用素材的文件后缀白名单
 const QStringList &allowedSuffixes()
 {
-    static const QStringList kAllowed = { "png", "jpg", "jpeg", "bmp", "wav", "ttf", "otf", "scene", "prefab", "anim", "sprite" };
+    // "cs" 也列进来：C# 脚本是项目资产的一部分，用户该能在资源面板里看到
+    // 并双击打开（P35 / Phase 3.4）。不列的话脚本文件在面板里完全不可见，
+    // 而它们恰恰是最常改的东西。
+    static const QStringList kAllowed = { "png", "jpg", "jpeg", "bmp", "wav", "ttf", "otf",
+                                          "scene", "prefab", "anim", "sprite", "cs" };
     return kAllowed;
 }
 
@@ -106,6 +110,10 @@ QIcon iconForSuffix(const QString &suffix)
     if (suffix == "wav")    return typeIcon("wav",    QColor(90, 170, 90), "♪");    // 音频：绿
     if (suffix == "ttf" || suffix == "otf")
                             return typeIcon("font",   QColor(90, 100, 115), "A");   // 字体：灰蓝
+    // C# 脚本（P35 / Phase 3.4）：紫罗兰色 + "C#" 字标 —— 与 sprite 的紫
+    // 刻意不同色相（spite 是 150,110,200 偏蓝紫；脚本用 120,90,190 更深的靛），
+    // 否则同一目录里两种资产看起来一样。
+    if (suffix == "cs")     return typeIcon("cs",     QColor(120, 90, 190), "C#");
     return {};
 }
 

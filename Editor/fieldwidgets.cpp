@@ -42,7 +42,7 @@ namespace {
 bool isAssignable(const Shit::Component *component, const std::string &refType)
 {
     const QString target = normalizeTypeName(refType);
-    const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*component)));
+    const Shit::TypeInfo *ti = component->getTypeInfo();
     for (; ti; ti = ti->baseType) {
         if (normalizeTypeName(ti->name) == target) return true;
     }
@@ -117,7 +117,7 @@ public:
             m_label->setText(tr("None (%1)").arg(type));   // 目标已销毁/跨场景
             return;
         }
-        const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*target)));
+        const Shit::TypeInfo *ti = target->getTypeInfo();
         const QString typeName = ti ? normalizeTypeName(ti->name) : tr("?");
         const QString ownerName = target->getOwner()
             ? QString::fromStdString(target->getOwner()->getName()) : tr("?");

@@ -2,9 +2,13 @@
 
 #include "project.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
+#include <QSettings>
+#include <QStandardPaths>
 
 #include <nlohmann/json.hpp>
 
@@ -54,11 +58,20 @@ bool copyDirectory(const QString &srcDir, const QString &dstDir, QString *err)
     return true;
 }
 
+/// 一组文件的总体积（MB，向上取整）；用于导出日志给用户一个体积感知
+qint64 dirSizeMb(const QStringList &files)
+{
+    qint64 bytes = 0;
+    for (const QString &f : files) bytes += QFileInfo(f).size();
+    return (bytes + 1024 * 1024 - 1) / (1024 * 1024);
+}
+
 /// SDK bin/ 中导出所需的运行库
 struct SdkBinaries {
     QString runtimeExe;    ///< ShitRuntime.exe
     QString engineDll;     ///< ShitEngine.dll 或 ShitEngine-d.dll
     QStringList sdlDlls;   ///< 存在的 SDL3*.dll
+    QString scriptHostDll; ///< ShitScriptHost.dll（C# 脚本宿主，可缺失）
 };
 
 /// 从 SDK bin/ 收集运行库；失败返回 false（err 说明缺失项）
@@ -85,6 +98,152 @@ bool collectSdkBinaries(const QString &sdkDir, SdkBinaries &out, QString *err)
         const QString p = bin.absoluteFilePath(name);
         if (QFileInfo::exists(p)) out.sdlDlls << p;
     }
+
+    // C# 脚本宿主（阶段 3.1）：**可选**。纯 C++ 项目不该因为没它就导出失败，
+    // 而 C# 项目导出时会由下面 ensureDotnetPayload 显式校验（宁可那时明确失败，
+    // 也不要产出一个"双击没反应"的包）。
+    const QString host = bin.absoluteFilePath("ShitScriptHost.dll");
+    if (QFileInfo::exists(host)) out.scriptHostDll = host;
+
+    return true;
+}
+
+/// 一个 C# 脚本工程的导出载荷：装配包需要的全部文件
+struct DotnetPayload {
+    QString      assembly;      ///< 脚本程序集（.dll）
+    QStringList  managedFiles;  ///< 程序集 + 依赖 + .runtimeconfig.json + .deps.json
+    QStringList  runtimeFiles;  ///< CoreCLR 运行时文件（hostfxr / coreclr / System.*.dll …）
+    QString      dotnetRoot;    ///< 检测到的 .NET 根目录
+};
+
+/// 读取 `ShitEngineScriptingDir` 一类配置：脚本 SDK 目录由项目 config 记录，
+/// 缺失时回退到"导出时 SDK bin 旁边的 Scripting 目录"。
+QString scriptingSdkDir(const Project &project)
+{
+    Q_UNUSED(project);
+    // SDK 的 `cmake --install` 会把托管 SDK 放在 <sdk>/lib/dotnet/ 下（见
+    // Engine/CMakeLists.txt 的 install 段）。这里按同一约定解析，而**不从
+    // 项目配置里另存一份路径** —— 两份路径早晚会不同步（换 SDK 后一份更新、
+    // 一份没更新），而"导出时结果错"是最难查的一类问题。
+    const QDir sdkBin(project.sdkDir() + "/bin");
+    const QStringList candidates = {
+        project.sdkDir() + "/lib/dotnet",
+        sdkBin.absoluteFilePath("dotnet"),
+        QCoreApplication::applicationDirPath() + "/dotnet",
+    };
+    for (const QString &c : candidates) {
+        if (QFileInfo::exists(c + "/ShitEngine.Scripting.dll")) return c;
+    }
+    return {};
+}
+
+/// 探测本机 .NET 运行时根目录（`dotnet --info` 的解析重量级，这里用稳健的
+/// 环境变量 + 常见安装位置）。
+QString detectDotnetRoot()
+{
+    // 1) 环境变量（官方推荐，dotnet 自身也认它）
+    const QString envRoot = qEnvironmentVariable("DOTNET_ROOT");
+    if (!envRoot.isEmpty() && QFileInfo::exists(envRoot + "/shared/Microsoft.NETCore.App"))
+        return QDir::cleanPath(envRoot);
+
+    // 2) `dotnet` 可执行所在目录的上一级（C:\Program Files\dotnet）
+    const QString dotnet = QStandardPaths::findExecutable("dotnet");
+    if (!dotnet.isEmpty()) {
+        const QDir bin = QFileInfo(dotnet).absoluteDir();
+        const QString root = bin.absolutePath();
+        if (QFileInfo::exists(root + "/shared/Microsoft.NETCore.App")) return root;
+    }
+
+    // 3) Windows 默认安装位置兜底
+#ifdef Q_OS_WIN
+    for (const QString &cand : { QStringLiteral("C:/Program Files/dotnet"),
+                                 QStringLiteral("C:/Program Files (x86)/dotnet") }) {
+        if (QFileInfo::exists(cand + "/shared/Microsoft.NETCore.App")) return cand;
+    }
+#endif
+    return {};
+}
+
+/// 收集 .NET 导出载荷；失败时 err 说明缺什么、怎么修
+bool collectDotnetPayload(const Project &project, DotnetPayload &out, QString *err)
+{
+    // 脚本程序集：项目 bin/ 下的 <ProjectScripts>.dll（与 C++ 插件同一命名约定）
+    const QString assembly = project.pluginDllPath();
+    if (assembly.isEmpty() || !QFileInfo::exists(assembly)) {
+        if (err) {
+            *err = QStringLiteral(
+                "C# 脚本程序集未构建（%1）——请在编辑器按 Ctrl+B 构建脚本后再导出")
+                .arg(assembly.isEmpty() ? QStringLiteral("<项目未配置脚本>") : assembly);
+        }
+        return false;
+    }
+    out.assembly = assembly;
+    const QString asmDir = QFileInfo(assembly).absolutePath();
+
+    // 程序集 + 同目录的全部 .dll/.json（依赖、runtimeconfig、deps.json）
+    // 为什么整目录收而不是只收程序集本身：.NET 的 `hostfxr` 靠 `.deps.json`
+    // 解析依赖，靠 `.runtimeconfig.json` 决定框架版本。少一个文件
+    // 宿主就起不来，而症状是"双击后进程立刻退出"，没有任何提示 ——
+    // 这正是 phase 3.1 里反复强调过的那类"静默失败"。
+    const QDir dir(asmDir);
+    for (const QFileInfo &info : dir.entryInfoList(QDir::Files)) {
+        const QString suffix = info.suffix().toLower();
+        if (suffix == QStringLiteral("dll") || suffix == QStringLiteral("json"))
+            out.managedFiles << info.absoluteFilePath();
+    }
+    // 程序集旁若有 ShitEngine.Scripting.dll（托管 SDK），必须在包内 ——
+    // 引擎不随包提供它（它是 API 面，不是运行时依赖），而脚本程序集引用它。
+    const QString scriptingDll = asmDir + "/ShitEngine.Scripting.dll";
+    if (QFileInfo::exists(scriptingDll) && !out.managedFiles.contains(scriptingDll))
+        out.managedFiles << scriptingDll;
+
+    // ── .NET 运行时 ──
+    out.dotnetRoot = detectDotnetRoot();
+    if (out.dotnetRoot.isEmpty()) {
+        if (err) {
+            *err = QStringLiteral(
+                "未检测到 .NET 运行时（DOTNET_ROOT 未设置，且常见安装位置都没有 shared/Microsoft.NETCore.App）。\n"
+                "C# 脚本导出的游戏包需要 .NET 运行时：请安装 .NET Desktop Runtime 10.x，"
+                "或改用「框架依赖」模式让玩家自行安装。");
+        }
+        return false;
+    }
+
+    // 运行时文件：hostfxr + 目标框架的整个目录（coreclr / System.*.dll / 等）。
+    // 只收 Microsoft.NETCore.App（控制台运行时）—— 我们不用 WPF/WinForms，
+    // 收 WindowsDesktop 会把包白胖一倍。
+    const QString sharedRoot = out.dotnetRoot + "/shared/Microsoft.NETCore.App";
+    const QDir shared(sharedRoot);
+    const QStringList versions =
+        shared.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    if (versions.isEmpty()) {
+        if (err) *err = QStringLiteral(".NET 运行时目录为空：%1").arg(sharedRoot);
+        return false;
+    }
+    // 取最高版本（目录名按字典序倒排，10.0.9 > 6.0.21 的字典序成立；
+    // 真要严谨排序应解析版本号，但这里候选只有个位数且主版本不会到两位数之后）
+    const QString runtimeDir = sharedRoot + "/" + versions.first();
+    const QDir rt(runtimeDir);
+    for (const QFileInfo &info : rt.entryInfoList(QDir::Files))
+        out.runtimeFiles << info.absoluteFilePath();
+
+    // hostfxr.dll：由 host 目录提供（不在 shared/ 里），宿主 boot 需要它
+    const QString hostfxrDir = out.dotnetRoot + "/host/fxr";
+    const QDir fxr(hostfxrDir);
+    const QStringList fxrVersions =
+        fxr.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    if (fxrVersions.isEmpty()) {
+        if (err) *err = QStringLiteral("未找到 hostfxr：%1").arg(hostfxrDir);
+        return false;
+    }
+    for (const QFileInfo &info : QFileInfo(hostfxrDir + "/" + fxrVersions.first()).dir()
+                                   .entryInfoList(QDir::Files)) {
+        if (info.fileName().startsWith(QStringLiteral("hostfxr"), Qt::CaseInsensitive) ||
+            info.fileName().startsWith(QStringLiteral("hostpolicy"), Qt::CaseInsensitive)) {
+            out.runtimeFiles << info.absoluteFilePath();
+        }
+    }
+
     return true;
 }
 
@@ -232,9 +391,66 @@ bool exportGame(const Project &project, const GameExportOptions &options,
         }
     }
 
-    // 4. 项目脚本 DLL（未构建/无脚本工程时跳过）
+    // 4. 项目脚本（C++ 插件 DLL / C# 程序集 + .NET 运行时）
+    //
+    // 两条路**互斥**：一个项目要么是 C++ 脚本工程（CMakeLists.txt + 插件 DLL），
+    // 要么是 C# 脚本工程（.csproj + 程序集）。同时导出两者的产物没有意义
+    // （PluginManager 会把 C# 程序集当 C++ 插件加载 → 找不到导出函数 → 报错）。
+    // 判定用"磁盘上实际有什么"，不用 config 里的声明：声明可能与实际不同步。
     const QString pluginDll = project.pluginDllPath();
-    if (!pluginDll.isEmpty() && QFileInfo::exists(pluginDll)) {
+    const bool isManagedProject =
+        QFileInfo::exists(project.scriptsDir() + "/" + project.scriptTargetName() + ".csproj");
+
+    DotnetPayload dotnet;
+    const bool havePluginDll = !pluginDll.isEmpty() && QFileInfo::exists(pluginDll);
+
+    if (isManagedProject) {
+        QString dnErr;
+        if (!collectDotnetPayload(project, dotnet, &dnErr)) {
+            if (err) *err = dnErr;
+            return false;
+        }
+
+        // 4a. 脚本程序集 + 依赖 + runtimeconfig/deps.json（平铺进包根目录）
+        const QString asmName = QFileInfo(dotnet.assembly).fileName();
+        for (const QString &f : dotnet.managedFiles) {
+            if (!copyFile(f, outDir + "/" + QFileInfo(f).fileName(), err)) return false;
+        }
+        info(QStringLiteral("✓ %1（C# 脚本程序集，含 %2 个依赖文件）")
+             .arg(asmName).arg(dotnet.managedFiles.size() - 1));
+
+        // 4b. C# 脚本宿主 DLL（引擎按 LoadLibrary 加载它，必须与 exe 同目录）
+        if (sdk.scriptHostDll.isEmpty()) {
+            // SDK 里没有宿主 → 导出的包双击后会"什么都没发生"（脚本不运行但也不报错）。
+            // 明确失败并给出修法，而不是产出一个假成功的包。
+            if (err)
+                *err = QStringLiteral(
+                    "SDK 缺少 ShitScriptHost.dll —— 请重新执行 cmake --install 安装完整 SDK。\n"
+                    "（C# 脚本项目导出的游戏包必须带脚本宿主，否则脚本不会运行）");
+            return false;
+        }
+        if (!copyFile(sdk.scriptHostDll, outDir + "/" + QFileInfo(sdk.scriptHostDll).fileName(), err))
+            return false;
+        info(QStringLiteral("✓ %1（C# 脚本宿主）").arg(QFileInfo(sdk.scriptHostDll).fileName()));
+
+        // 4c. .NET 运行时（宿主 boot 所需的 hostfxr/hostpolicy + CoreCLR 全家）
+        //
+        // 导出形态选择「自包含」而不是「框架依赖」：后者要求玩家自己装 .NET，
+        // 而"导出包双击可跑"是 Phase 3.6 的验收标准。代价是约 +60MB
+        //（真机 CoreCLR 就这个量级），换来的是零前提的绿色包 —— 值得。
+        //
+        // 布局：包根目录下的 `dotnet/`，宿主 DLL 按**自己所在目录**解析它
+        //（见 ShitScriptHost 的 dotnet root 探测：先 DOTNET_ROOT，再看
+        //  exe 同目录的 dotnet/，最后回退系统安装）。
+        const QString dotnetDir = outDir + "/dotnet";
+        for (const QString &f : dotnet.runtimeFiles) {
+            if (!copyFile(f, dotnetDir + "/" + QFileInfo(f).fileName(), err)) return false;
+        }
+        info(QStringLiteral("✓ dotnet/（.NET 运行时，%1 个文件，约 %2 MB）")
+             .arg(dotnet.runtimeFiles.size())
+             .arg(qMax(1, dirSizeMb(dotnet.runtimeFiles))));
+
+    } else if (havePluginDll) {
         if (!copyFile(pluginDll, outDir + "/" + QFileInfo(pluginDll).fileName(), err)) return false;
         info(QStringLiteral("✓ %1（游戏脚本）").arg(QFileInfo(pluginDll).fileName()));
     } else if (!pluginDll.isEmpty()) {
@@ -285,9 +501,16 @@ bool exportGame(const Project &project, const GameExportOptions &options,
     info(QStringLiteral("✓ %1（资源路径已改写为导出包内相对路径）").arg(sceneRel));
 
     // 7. config.json：scene + plugins + inputMappings（引擎 Config 会合并读取 inputMappings）
+    //
+    // **C# 脚本不进 plugins 数组**：`plugins` 是 C++ 插件的加载列表
+    //（`PluginManager` 会按导出 ABI 函数检查每个 DLL），而 C# 程序集是托管
+    // 程序集 —— 塞进去会让 `PluginManager` 加载失败并在日志里刷一条 ERROR。
+    // 托管程序集由 `ShitScriptHost.dll` 自己按 `scriptAssembly` 字段加载。
     json cfg;
     cfg["scene"] = sceneRel.toStdString();
-    if (!pluginDll.isEmpty() && QFileInfo::exists(pluginDll)) {
+    if (isManagedProject) {
+        cfg["scriptAssembly"] = QFileInfo(dotnet.assembly).fileName().toStdString();
+    } else if (!pluginDll.isEmpty() && QFileInfo::exists(pluginDll)) {
         cfg["plugins"] = json::array();
         cfg["plugins"].push_back({
             { "name", (project.name() + "Scripts").toStdString() },

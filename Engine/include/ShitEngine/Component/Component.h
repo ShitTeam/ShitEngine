@@ -7,9 +7,30 @@
 namespace Shit {
 	class GameObject; // 前向声明
 	class System;     // 前向声明（friend：系统销毁时重置认领组件的注册状态）
+	struct TypeInfo;  // 前向声明（getTypeInfo 返回它，定义在 Reflection/TypeInfo.h）
 
 	/// @brief 生成随机组件 UUID（64 位；0 保留为空引用，永不返回 0）
 	SHIT_API uint64_t GenerateComponentUuid();
+
+	class Component;
+
+	/**
+	 * @brief 取组件的**稳定类型 ID**（阶段 3.2：类型身份的唯一入口）
+	 *
+	 * 规则：优先用 `component->getTypeInfo()->typeId`（托管组件靠它拿到脚本
+	 * 自己的 ID）；类型尚未注册时退回 `TypeRegistry::TypeIdOf(typeid(*))`
+	 * ——后者对未注册类型也会惰性分配一个非 0 ID，因此"反射表未初始化就
+	 * 挂组件"不会让全部组件塌进 0 号槽。
+	 *
+	 * **为什么必须是自由函数而不是 `Component::getTypeId()`**：后者是成员
+	 * `m_typeId`，由 `GameObject` 在挂载时**写入**——而计算 ID 正是挂载的第
+	 * 一步，那时成员还是 0。两者名字相近但时机相反，故分开命名。
+	 *
+	 * 所有"按类型身份查组件"的地方都应走它，不要自己写
+	 * `TypeRegistry::Get(typeid(*comp))`：那对托管组件是错的（见
+	 * `Component::getTypeInfo` 的说明）。
+	 */
+	SHIT_API uint32_t ComponentTypeIdOf(const Component* component);
 
 	/**
 	 * @brief 组件基类
@@ -59,6 +80,28 @@ virtual void onCreate() {}   // 组件创建时（有 owner，但可能尚未挂
 		/// 与 `typeid(*this)` 的区别：这是**与语言无关的稳定数字**，不受编译器
 		/// RTTI 布局影响，也不依赖类型是否已注册进反射表。
 		uint32_t getTypeId() const { return m_typeId; }
+
+		/// @brief 组件在反射表里的类型身份（阶段 3.2）
+		///
+		/// **这是「这个组件是什么类型」的唯一正确答案**，序列化 / 检查器 / 预制体
+		/// 捕获 / 稳定 typeId 分配都必须走它，**不要再用 `typeid(*component)`**。
+		///
+		/// 为什么（托管组件的出现让它从"能省一步"变成了"不改就错"）：
+		/// 原生组件的类型身份可以由 RTTI 得到——`typeid(*comp)` 就是它的真实类。
+		/// 但 `ManagedComponent` 是**一个 C++ 类服务 N 个托管脚本类型**（`Player` /
+		/// `Enemy` / `Bullet`… 在 C++ 侧全是同一个 `ManagedComponent`）。
+		/// 若下游仍用 `typeid(*comp)`：
+		///   - 所有托管脚本会拿到同一个 typeId → `GameObject` 的组件键塌进一个桶，
+		///     同一个对象上挂两个不同脚本时后者被静默丢弃；
+		///   - `.scene` 里托管组件的 `type` 会写成 `"ManagedComponent"`，
+		///     丢失真正的脚本类型 → 重开场景后脚本全部变成基类，字段全丢；
+		///   - 检查器会按 `ManagedComponent` 的字段集渲染，而不是脚本自己的 `[Export]`。
+		///
+		/// 默认实现返回 `TypeRegistry::Get(typeid(*this))`（对派生类自动正确，
+		/// 因为 `typeid(*this)` 在虚函数里取的是动态类型）；`ManagedComponent`
+		/// 覆写它返回脚本自己的 `TypeInfo`。**下游代码完全看不出差别**——
+		/// 与 `FieldInfo::read/write` 访问器消掉"原生/托管"差异是同一个手法。
+		virtual const TypeInfo* getTypeInfo() const;
 
 		/// @brief 组件持久 ID（随 .scene 序列化，是 ComponentRef<T> 引用字段的寻址依据）
 		uint64_t getUuid() const { return m_uuid; }

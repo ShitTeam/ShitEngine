@@ -40,6 +40,25 @@ namespace ShitEngine.Reflection
         /// </remarks>
         public string ElementTypeName { get; }
 
+        /// <summary>
+        /// <see cref="FieldKind.ComponentRef"/> 字段的目标类型裸名（其他 kind 为空）。
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 对应 C++ <c>FieldInfo::refType</c>：托管侧 <c>ComponentRef&lt;SpriteRenderer&gt;</c>
+        /// 的泛型实参 → <c>"SpriteRenderer"</c>。
+        /// </para>
+        /// <para>
+        /// <b>为什么必须有它而不是让宿主自己从 CLR 类型反推。</b>
+        /// 检查器的组件引用控件靠 <c>refType</c> 做拖拽校验（沿基类链比名字，
+        /// 见 <c>Editor/fieldwidgets.cpp</c> 的 <c>isAssignable</c>）。
+        /// 托管字段若不带 refType，那个控件会退化成"接受任何组件"——
+        /// 用户能把 <c>AudioSource</c> 拖进 <c>ComponentRef&lt;SpriteRenderer&gt;</c>，
+        /// 编译期不报错、运行期 <c>Get()</c> 永远返回 null。
+        /// </para>
+        /// </remarks>
+        public string RefTypeName { get; }
+
         /// <summary>字段元数据（显示名 / 范围 / 分组 / 只读 / 资产类型…）。</summary>
         public ExportMeta Meta { get; }
 
@@ -72,7 +91,8 @@ namespace ShitEngine.Reflection
             string elementTypeName,
             ExportMeta meta,
             Func<ScriptBehaviour, FieldValue> read,
-            Func<ScriptBehaviour, FieldValue, bool> write)
+            Func<ScriptBehaviour, FieldValue, bool> write,
+            string refTypeName = "")
         {
             Name = name ?? "";
             Kind = kind;
@@ -81,6 +101,7 @@ namespace ShitEngine.Reflection
             Meta = meta ?? ExportMeta.Empty;
             Read = read ?? throw new ArgumentNullException(nameof(read));
             Write = write ?? throw new ArgumentNullException(nameof(write));
+            RefTypeName = refTypeName ?? "";
         }
 
         /// <summary>调试输出。</summary>

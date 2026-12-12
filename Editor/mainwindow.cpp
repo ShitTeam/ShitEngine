@@ -1599,7 +1599,8 @@ void MainWindow::newProject()
     }
 
     Project project;
-    if (!project.create(root, wizard.projectName(), wizard.sdkDir(), wizard.withScripts())) {
+    if (!project.create(root, wizard.projectName(), wizard.sdkDir(),
+                        wizard.withScripts(), wizard.scriptLanguage())) {
         m_log->appendMessage(tr("新建项目失败：%1").arg(project.error()), Qt::red);
         QMessageBox::warning(this, tr("新建项目"), project.error());
         return;
@@ -1867,11 +1868,44 @@ void MainWindow::onBuildScripts()
     if (!m_project.hasScripts()) {
         m_playPendingBuild = false;   // 「▶ 运行」的构建请求取消（下方弹框已提示）
         QMessageBox::information(this, tr("构建脚本"),
-            tr("当前项目没有 C++ 脚本工程（%1 不存在）。\n"
+            tr("当前项目没有脚本工程（%1 不存在）。\n"
                "请使用「新建项目」时勾选脚本工程，或在项目目录下手动创建。")
-                .arg(m_project.scriptsDir() + "/CMakeLists.txt"));
+                .arg(m_project.scriptProjectFile()));
         return;
     }
+
+    // ── C# 脚本工程：走 dotnet 分支（P35 / Phase 3.4）──
+    //
+    // 与 C++ 路径的分叉点只有"用什么构建"与"SDK 目录怎么校验"：
+    //   C++ 需要引擎 SDK（cmake --install 的安装目录）里的导入库；
+    //   C#  需要引擎 SDK 里的托管程序集（lib/dotnet/ShitEngine.Scripting.dll）。
+    // 两者都以「项目设置」的 SDK 目录为根，所以校验逻辑可以共用前半段。
+    if (m_project.scriptLanguage() == Project::ScriptLanguage::CSharp) {
+        if (m_project.sdkDir().trimmed().isEmpty()) {
+            m_playPendingBuild = false;
+            QMessageBox::information(this, tr("构建脚本"),
+                tr("尚未配置引擎 SDK 目录。\n"
+                   "请先通过「文件 → 项目设置…」指定 SDK（cmake --install 的安装目录），"
+                   "C# 脚本工程需要其中的托管 API 程序集。"));
+            return;
+        }
+        if (!ScriptBuilder::hasDotnet()) {
+            m_playPendingBuild = false;
+            QMessageBox::information(this, tr("构建脚本"),
+                tr("未找到 dotnet。\n"
+                   "C# 脚本需要 .NET SDK 10.0 或更高版本，请安装后确认 "
+                   "`dotnet --version` 在命令行可用。"));
+            return;
+        }
+
+        m_log->appendMessage(tr("──── 构建 C# 脚本开始 ────"));
+        m_scriptBuilder->buildCSharp(m_project.scriptProjectFile(),
+                                     m_project.binDir(),
+                                     m_project.sdkDir().trimmed() + "/lib/dotnet");
+        statusBar()->showMessage(tr("正在构建 C# 脚本…"));
+        return;
+    }
+
     if (m_project.sdkDir().trimmed().isEmpty()) {
         m_playPendingBuild = false;   // 「▶ 运行」的构建请求取消（下方弹框已提示）
         QMessageBox::information(this, tr("构建脚本"),

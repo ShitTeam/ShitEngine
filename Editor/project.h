@@ -24,6 +24,20 @@ class Project
 public:
     Project() = default;
 
+    /// 脚本语言 —— 决定脚本工程用哪套工具链构建（P35 / Phase 3.4）
+    ///
+    /// **为什么需要这个概念而不是"看目录里有什么"**：C++ 脚本工程用
+    /// `Scripts/CMakeLists.txt`，C# 用 `Scripts/<Name>Scripts.csproj`。
+    /// 两者都在 `Scripts/` 下，靠探测文件存在性来决定构建路径在**新建项目**
+    /// 时可行，但在"用户手动删了一个文件"之后就会静默走错分支（拿 cmake 去
+    /// 配一个只有 .csproj 的目录 → 报错看不懂）。显式记录在 config.json 里，
+    /// 加载时读取、缺失时按磁盘现状推断 —— 两条路都留着，但**推断只作为
+    /// 老项目的兼容兜底**，不作为新项目的主要依据。
+    enum class ScriptLanguage {
+        Cpp,      ///< C++ 脚本工程（CMake + 插件 DLL）——历史路径，行为一字不改
+        CSharp,   ///< C# 脚本工程（.csproj + 程序集）——Phase 3.4 新增
+    };
+
     /// 打开已有项目目录：读 config.json 校验。成功返回 true。
     /// 根目录下无 config.json → 视为非法项目（error() 可查原因）。
     bool open(const QString &rootDir);
@@ -33,11 +47,30 @@ public:
     bool create(const QString &rootDir, const QString &name,
                 const QString &sdkDir, bool withScripts);
 
+    /// 新建项目骨架（带脚本语言选择，P35 / Phase 3.4）
+    ///
+    /// 与上面的三参数重载的区别只有"脚本工程用哪套模板"。保留旧重载是因为
+    /// 向导之外还有几个调用点（测试、命令行、未来的导入流程），它们不需要
+    /// 关心语言 —— 让它们继续用默认值（C++，历史行为）比逐个改更安全。
+    bool create(const QString &rootDir, const QString &name,
+                const QString &sdkDir, bool withScripts, ScriptLanguage language);
+
     /// 保存 config.json 回磁盘（如场景/插件路径变化后）
     bool saveConfig() const;
 
     bool isValid() const { return m_valid; }
     QString error() const { return m_error; }
+
+    /// 脚本语言（config.json 的 `scriptLanguage`；缺失时按磁盘现状推断）
+    ScriptLanguage scriptLanguage() const;
+    /// 设置脚本语言（仅写入内存，调用 saveConfig 落盘）
+    void setScriptLanguage(ScriptLanguage language);
+    /// 脚本语言的字符串形式（"cpp" / "csharp"），写入 config.json
+    static QString scriptLanguageId(ScriptLanguage language);
+    /// 从字符串解析；无法识别返回 Cpp（向后兼容：老项目没有这个字段）
+    static ScriptLanguage scriptLanguageFromId(const QString &id);
+    /// 脚本工程的构建入口文件绝对路径（C++ = CMakeLists.txt；C# = .csproj）
+    QString scriptProjectFile() const;
 
     // ---- 路径 ----
     QString rootDir() const { return m_rootDir; }
@@ -85,6 +118,12 @@ public:
 private:
     bool writeConfigFile() const;
     void setError(const QString &msg);
+
+    /// 生成 C++ 脚本工程模板（CMake + 插件导出 + Behaviors.h）
+    bool createCppScriptProject(const QString &projectName, const QString &sdkDir);
+
+    /// 生成 C# 脚本工程模板（.csproj + 起始 Player.cs）
+    bool createCSharpScriptProject(const QString &projectName);
 
     std::optional<nlohmann::json> m_config;
     QString m_rootDir;

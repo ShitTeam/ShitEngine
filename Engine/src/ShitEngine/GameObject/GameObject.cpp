@@ -42,13 +42,14 @@ namespace Shit {
 	Component* GameObject::addComponentInstance(Component* component) {
 		if (!component) return nullptr;
 
-		// Phase 1.2: 键改用稳定 typeId（跨语言身份），不再用 typeid 的 RTTI 地址。
-		// TypeIdOf(type_index) 对未注册类型也会惰性分配 ID，不会塌成 0。
-		const uint32_t typeId = TypeRegistry::TypeIdOf(std::type_index(typeid(*component)));
+		// Phase 3.2: 类型身份走 `ComponentTypeIdOf()`，**不再用 `typeid(*component)`**。
+		// 托管脚本组件是一个 C++ 类服务 N 个托管类型，RTTI 只会给出
+		// "ManagedComponent"，所有脚本会塌进同一个组件桶。见 Component.h 的说明。
+		const uint32_t typeId = ComponentTypeIdOf(component);
 
 		// 已存在同类型：丢弃传入实例，返回已有的
 		if (auto it = m_components.find(typeId); it != m_components.end()) {
-			ST_CORE_WARN("GameObject : {} 已存在组件 {}，丢弃传入实例", m_name, typeid(*component).name());
+			ST_CORE_WARN("GameObject : {} 已存在同类型组件（typeId={}），丢弃传入实例", m_name, typeId);
 			delete component;
 			return it->second.get();
 		}

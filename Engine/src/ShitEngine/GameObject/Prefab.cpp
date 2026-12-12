@@ -156,8 +156,11 @@ Prefab Prefab::Capture(GameObject* source) {
     });
     std::sort(components.begin(), components.end(),
               [](Component* a, Component* b) {
-                  const TypeInfo* ta = TypeRegistry::Get(std::type_index(typeid(*a)));
-                  const TypeInfo* tb = TypeRegistry::Get(std::type_index(typeid(*b)));
+                  // Phase 3.2：走 `getTypeInfo()`，托管脚本组件才能按自己的类型名排序
+                  //（用 RTTI 的话所有脚本都是 "ManagedComponent"，排序退化成不稳定排序，
+                  //  于是 save→load→save 又会出现顺序翻转——正是这段注释上面列的三条危害）。
+                  const TypeInfo* ta = a ? a->getTypeInfo() : nullptr;
+                  const TypeInfo* tb = b ? b->getTypeInfo() : nullptr;
                   // 未反射组件会被下方跳过；用空 view 保持严格弱序（不绑临时对象）
                   const std::string_view na = ta ? std::string_view(ta->name) : std::string_view();
                   const std::string_view nb = tb ? std::string_view(tb->name) : std::string_view();
@@ -165,7 +168,7 @@ Prefab Prefab::Capture(GameObject* source) {
               });
 
     for (Component* comp : components) {
-        const TypeInfo* ti = TypeRegistry::Get(std::type_index(typeid(*comp)));
+        const TypeInfo* ti = comp ? comp->getTypeInfo() : nullptr;
         if (!ti) continue;  // 未反射组件无法克隆，跳过
 
         ComponentData data;
@@ -257,7 +260,9 @@ void Prefab::applyInternal(GameObject* go, bool restoreUuid) const {
 	        Component* existing = nullptr;
 	        for (auto& [id, comp] : go->getComponents()) {
 	            if (comp) {
-	                const TypeInfo* existingTi = TypeRegistry::Get(std::type_index(typeid(*comp)));
+	                // Phase 3.2：走 `getTypeInfo()`，否则托管脚本组件反查类型名永远
+	                // 得到 "ManagedComponent"，重开场景时会被判成"不同类型"而重复挂载。
+	                const TypeInfo* existingTi = comp->getTypeInfo();
 	                if (existingTi && existingTi->name == data.typeName) {
 	                    existing = comp.get();
 	                    break;

@@ -285,6 +285,74 @@ public:
 		return *this;
 	}
 
+	// ── Phase 3.2：托管字段（脚本宿主注册用）─────────────────────────
+	//
+	// 托管字段的值**不在** C++ 对象内存里（在 CLR 堆上，由 GCHandle 持有），
+	// 因此：
+	//   ① offset / size 无意义，这里固定填 0；
+	//   ② 访问器必须由调用方（脚本宿主）提供，不能用成员指针推导。
+	//
+	// 为什么做成 builder 方法而不是让宿主自己 push_back 到 `m_info.fields`：
+	// `m_info` 是 private。开放一个"填好整个 FieldInfo 再交给我"的入口，
+	// 比把仓储结构暴露出去安全得多 —— 后者会让宿主能塞进任何东西（包括
+	// 让 `elementKind` 与 `kind` 自相矛盾的组合，那种矛盾在序列化时才爆）。
+	//
+	// 与 `Field(name, offset, size, typeName)` 的分工：那一路是**无成员指针的
+	// 原生类型**（插件/旧代码），会尝试用 `MakeRawFieldAccessors` 生成
+	// 裸内存访问器；托管字段绝对不能走那条（对 CLR 堆上的对象做 memcpy
+	// 是双重释放级的错误）。所以这里显式要求调用方给访问器。
+	TypeInfoBuilder& ManagedField(const char* name,
+	                              FieldKind kind,
+	                              FieldReadFn read,
+	                              FieldWriteFn write,
+	                              const char* typeName = nullptr) {
+		FieldInfo info;
+		info.name     = name ? name : "";
+		info.offset   = 0;
+		info.size     = 0;
+		info.typeName = typeName ? typeName : "";
+		info.kind     = kind;
+		info.read     = std::move(read);
+		info.write    = std::move(write);
+		m_info.fields.push_back(std::move(info));
+		return *this;
+	}
+
+	/// @brief 取**刚追加**的那个字段（用于逐个补充 kind / 元素描述符 / 元数据）
+	///
+	/// 返回引用而不是指针：调用方紧接着就要写它，而"这个引用必定指向
+	/// `m_info.fields` 的最后一个元素"是它的全部契约。调用方负责不要在
+	/// 追加下一个字段后再使用它（那会让引用指向别的元素）。
+	FieldInfo& LastField() {
+		// 空表时返回一个静态兜底而不是 UB：调用方写错顺序（没先调
+		// ManagedField 就取 LastField）不该是未定义行为，那种错应该表现为
+		// "字段没生效"，而不是崩溃。
+		static FieldInfo kBootstrapSink;
+		if (m_info.fields.empty()) {
+			kBootstrapSink = FieldInfo{};
+			return kBootstrapSink;
+		}
+		return m_info.fields.back();
+	}
+
+	/// @brief 取**刚追加**的那个属性（同上）
+	PropertyInfo& LastProperty() {
+		static PropertyInfo kBootstrapSink;
+		if (m_info.properties.empty()) {
+			kBootstrapSink = PropertyInfo{};
+			return kBootstrapSink;
+		}
+		return m_info.properties.back();
+	}
+
+	/// @brief 结束链式调用并交出 `TypeInfo`（托管类型注册用，走 `Register` 之外的路）
+	///
+	/// 与 `Register<T>()` 的区别：那条路要求有一个 C++ 模板类型 `T`（用来填
+	/// `typeIndex`）。托管类型**没有** C++ 类型，`typeIndex` 保持
+	/// `typeid(nullptr)`——见 `ScriptBridge` 的说明（填假值会诱使
+	/// `TypeRegistry::Get(type_index)` 命中它）。
+	TypeInfo Finish() { return std::move(m_info); }
+
 	// ── P1-2: 工厂注册 ─────────────────────────────────
 	template<typename T>
 	TypeInfoBuilder& Factory() {

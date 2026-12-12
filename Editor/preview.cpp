@@ -10,6 +10,7 @@
 #include <ShitEngine/Core/Log.h>
 #include <ShitEngine/Plugin/PluginManager.h>
 #include <ShitEngine/Scene/SceneSerializer.h>
+#include <ShitEngine/Scripting/ScriptBridge.h>
 
 #include <nlohmann/json.hpp>
 
@@ -268,6 +269,72 @@ bool EnginePreview::reloadProjectPlugins(const QString &configPath,
 
     refreshCameras();
     ST_CORE_INFO("[Preview] 热重载完成：插件已替换，场景已恢复（{} 个对象）", scene->getGameObjects().size());
+    return true;
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// C# 脚本宿主接入（阶段 3.5）
+// ══════════════════════════════════════════════════════════════════════════
+
+bool EnginePreview::loadManagedScripts(const QString &hostDllPath, const QString &assemblyPath)
+{
+    if (!m_running || !m_context) return false;
+    Shit::EngineContext::setCurrent(m_context.get());
+
+    // 脚本宿主是**可选**的：没有 .NET 运行时/没构建脚本程序集时，
+    // 引擎与 C++ 插件照常工作。因此这里失败只记日志、返回 false，
+    // 由调用方决定要不要提示用户（编辑器启动期不该弹窗打断）。
+    const bool ok = Shit::ScriptBridge::Get().Load(
+        hostDllPath.toStdString(), assemblyPath.toStdString());
+    if (!ok) {
+        const auto &err = Shit::ScriptBridge::Get().GetLastHostError();
+        if (!err.empty())
+            ST_CORE_WARN("[Preview] C# 脚本宿主未启用：{}", err);
+        return false;
+    }
+
+    ST_CORE_INFO("[Preview] C# 脚本宿主已加载（{} 个类型）",
+                 Shit::ScriptBridge::Get().GetRegisteredTypeNames().size());
+    return true;
+}
+
+bool EnginePreview::hasManagedScripts() const
+{
+    return Shit::ScriptBridge::Get().IsAvailable();
+}
+
+bool EnginePreview::reloadManagedScripts(const QString &assemblyPath)
+{
+    if (!m_running || !m_context) return false;
+    Shit::EngineContext::setCurrent(m_context.get());
+
+    if (!Shit::ScriptBridge::Get().IsAvailable()) {
+        ST_CORE_WARN("[Preview] 热重载 C# 脚本：宿主未加载，忽略");
+        return false;
+    }
+
+    // 与 C++ 插件热重载**刻意不同**：这里**不**销毁场景对象。
+    //
+    // C++ 插件的屏障是"销毁对象"（vtable 在 DLL 里，FreeLibrary 后虚调用即 UAF）；
+    // 托管脚本的 `ManagedComponent` 是引擎 DLL 里的真 C++ 对象，销毁它等于
+    // 丢掉场景数据（对象位置、已改字段全没了）——那正是 3.5 验收要求**不能**
+    // 发生的事。托管侧真正的屏障是 `GCHandle`：旧程序集卸载后它指向已解除
+    // 映射的代码。所以只需释放托管实例，对象本身留着。
+    //
+    // `ReloadWithSceneBarrier` 就是这三步（释放实例 → 重载程序集 → 重建实例）
+    // 的唯一正确编排，顺序写反即 UAF，因此不在这里手写。
+    const bool ok = Shit::ScriptBridge::Get().ReloadWithSceneBarrier(assemblyPath.toStdString());
+    if (!ok) {
+        const auto &err = Shit::ScriptBridge::Get().GetLastHostError();
+        ST_CORE_ERROR("[Preview] C# 脚本热重载失败：{}", err.empty() ? "(无详细原因)" : err);
+        return false;
+    }
+
+    // 类型表变了 → 检查器/场景树的组件集合视图需要刷新，且选中态可能指向
+    // 已重建的组件（UUID 不变，所以选中态仍然有效）。
+    // 这里只需通知相机重定位（组件集合可能变化，例如脚本在 OnCreate 里建了对象）。
+    refreshCameras();
+    ST_CORE_INFO("[Preview] C# 脚本热重载完成：场景对象与字段值保持不变");
     return true;
 }
 

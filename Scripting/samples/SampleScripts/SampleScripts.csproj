@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ShitScriptHost.SampleScripts —— 端到端验证用的示例脚本程序集。
+
+    **这不是给用户用的模板**（那个在 Editor/templates 里，由「新建项目」生成）。
+    它存在的唯一理由是让 `Tests/` 能在真实 CLR 里跑一遍完整链路：
+      脚本程序集 → 宿主扫描类型 → 描述符 JSON → 引擎注册 TypeInfo →
+      创建实例 → 派发钩子 → 读写 [Export] 字段。
+
+    没有它，Phase 3.1/3.2 只能靠"人工打开编辑器点播放"验证 —— 而那是
+    本项目明确拒绝的验收方式（见 ARCHITECTURE_ROADMAP.md 的 D5 决策：
+    "继续人工验证"是被否决的选项）。
+
+    脚本内容刻意覆盖每个 [Export] 字段类型的代表：float / int / bool /
+    string / Vector2 / 枚举 / 容器，因为 FieldJson 与 FieldCodec 的形状
+    对齐是这条链路最脆弱的一环（错一个就是静默丢数据）。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>SampleScripts</AssemblyName>
+    <RootNamespace>SampleGame</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+    <!-- 示例脚本是"用户代码"的替身：它不该因为缺 XML 注释而报警 -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/ShitEngine.Scripting/ShitEngine.Scripting.csproj" />
+  </ItemGroup>
+
+</Project>

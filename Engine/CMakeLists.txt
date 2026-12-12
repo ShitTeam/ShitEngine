@@ -75,6 +75,9 @@ add_library(ShitEngine SHARED
     # CApi（稳定 C ABI —— 阶段 2.1/2.2/2.3；C# 侧 P/Invoke 的全部内容）
     "src/ShitEngine/CApi/ShitApi.cpp"
     "src/ShitEngine/CApi/ShitApiHandles.cpp"
+    # Scripting（托管宿主接入 —— 阶段 3.1/3.2/3.5；不含任何 .NET 依赖）
+    "src/ShitEngine/Scripting/ScriptBridge.cpp"
+    "src/ShitEngine/Scripting/ManagedComponent.cpp"
     # UI
     "src/ShitEngine/UI/UITransform.cpp"
     "src/ShitEngine/UI/UIRendererComponent.cpp"

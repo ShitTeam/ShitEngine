@@ -286,7 +286,17 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 			// 在"组件用旧 typeid 挂载、类型后来被重注册"时可能已不同。
 			for (auto& [id, comp] : m_components) {
 				if (!comp) continue;
-				if (std::type_index(typeid(*comp)) == typeIndex) {
+				// Phase 3.2：优先按组件自己报告的类型身份比对（托管脚本组件靠
+				// `getTypeInfo()->typeIndex` 命中，RTTI 只会给出 ManagedComponent）。
+				// `TypeInfo::typeIndex` 对原生类型就是它的 RTTI 索引，因此这条
+				// 分支对原生组件的行为与改动前完全一致。
+				const TypeInfo* ti = comp->getTypeInfo();
+				if (ti && ti->typeIndex == typeIndex) {
+					removeComponentById(id);
+					return;
+				}
+				// 兜底：未注册组件（无 TypeInfo）仍按 RTTI 比对
+				if (!ti && std::type_index(typeid(*comp)) == typeIndex) {
 					removeComponentById(id);
 					return;
 				}

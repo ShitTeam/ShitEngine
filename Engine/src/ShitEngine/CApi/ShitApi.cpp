@@ -482,13 +482,15 @@ namespace Shit {
 			Component* comp = ResolveComponent(self);
 			if (!comp) return CopyString("", buffer, capacity);
 
-			// 先按 typeId 反查注册名（裸名，与 `.scene` / C# 侧
-			// `ComponentTypeNames` 同形）；查不到（未注册类型）再退到
-			// demangle 的 RTTI 名——契约是"总给一个可用名字"，而不是
-			// "注册不全时返回空串"。
-			if (const TypeInfo* ti = TypeRegistry::GetById(comp->getTypeId())) {
+			// Phase 3.2：类型身份走 `getTypeInfo()` —— 托管脚本组件靠它拿到
+			// 脚本自己的类型名（RTTI 只会给出 "ManagedComponent"）。这就是
+			// 托管侧 `Component.GetType()` / `GetComponent<T>()` 的类型校验通道。
+			if (const TypeInfo* ti = comp->getTypeInfo()) {
 				return CopyString(ti->name, buffer, capacity);
 			}
+			// 未注册类型：退到 demangle 的 RTTI 名——契约是"总给一个可用名字"，
+			// 而不是"注册不全时返回空串"。（托管组件不会走到这里：它们一定已注册，
+			// 否则宿主无从枚举它们。）
 			return CopyString(DemangleTypeName(typeid(*comp).name()), buffer, capacity);
 		}
 

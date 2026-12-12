@@ -151,7 +151,8 @@ namespace ShitEngine.Reflection
                 elementTypeName,
                 ExportMeta.From(attr),
                 script => ReadField(field, script, kind),
-                (script, value) => WriteField(field, script, kind, value));
+                (script, value) => WriteField(field, script, kind, value),
+                RefTypeNameOf(field.FieldType));
         }
 
         private static ExportedMember BuildPropertyMember(PropertyInfo property, ExportAttribute attr)
@@ -178,7 +179,32 @@ namespace ShitEngine.Reflection
                 writable
                     ? (script, value) => WriteProperty(property, script, kind, value)
                     // 只读属性：写操作恒失败，字段内容不变（与 C++ 侧无 setter 的属性同义）
-                    : (_, _) => false);
+                    : (_, _) => false,
+                RefTypeNameOf(property.PropertyType));
+        }
+
+        /// <summary>
+        /// 取 <see cref="ComponentRef{T}"/> 的目标类型裸名（非引用字段返回空串）。
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 对应 C++ 侧扫描器输出的 <c>.Ref("&lt;目标类型&gt;")</c>：字段声明
+        /// <c>ComponentRef&lt;SpriteRenderer&gt;</c> → <c>"SpriteRenderer"</c>。
+        /// </para>
+        /// <para>
+        /// <b>必须剥命名空间</b>：引擎的 <c>TypeRegistry</c> 裸名索引键是裸名，
+        /// 而检查器的 <c>isAssignable</c> 也是拿裸名比。带命名空间的
+        /// <c>"Shit.SpriteRenderer"</c> 会让拖拽校验永远失败 ——
+        /// 症状是"引用字段怎么拖都变红"，没有任何报错。
+        /// </para>
+        /// </remarks>
+        private static string RefTypeNameOf(Type memberType)
+        {
+            if (!FieldKindMapper.IsComponentRef(memberType)) return "";
+            Type[] args = memberType.GetGenericArguments();
+            if (args.Length != 1) return "";
+            string name = args[0].Name;   // Type.Name 已经是裸名（无命名空间）
+            return name ?? "";
         }
 
         /// <summary>

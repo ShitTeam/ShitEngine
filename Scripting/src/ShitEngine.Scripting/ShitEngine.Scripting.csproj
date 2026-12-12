@@ -38,6 +38,11 @@
   <ItemGroup>
     <!-- InternalsVisibleTo：测试工程要访问 ExportScanner 的 internal 转换函数 -->
     <InternalsVisibleTo Include="ShitEngine.Scripting.Tests" />
+    <!-- 脚本宿主需要写 Component.Uuid / ScriptBehaviour.IsStarted —— 这两个
+         setter 是 internal 的（"只由引擎/宿主维护，脚本只读"），而宿主在
+         另一个程序集里。用 InternalsVisibleTo 而不是把 setter 改成 public：
+         public 会让脚本自己乱改自己的 UUID，那是引用串线的直接来源。 -->
+    <InternalsVisibleTo Include="ShitScriptHost.Managed" />
   </ItemGroup>
 
 </Project>

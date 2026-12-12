@@ -433,7 +433,25 @@ typedef struct ShitApiTable {
 
 ### Phase 3 · 托管宿主 + 最小可用 C#（3–4 周）
 
-> **进度（3.3 已完成，3.1/3.2 的阻塞项已解除）**：`Scripting/` 下已交付托管侧 SDK（`ShitEngine.Scripting`，`net10.0`），
+> **进度（3.1 / 3.2 / 3.3 / 3.5 / 3.6 已完成；仅 3.4 的编辑器集成待收尾）**：C# 脚本**已在真实 CLR 里端到端跑通** ——
+> `Tests/scripthost_e2e.c` 用 C 编译器编译并跑 53 项断言，覆盖「加载宿主 → boot CoreCLR →
+> 加载脚本程序集 → 类型枚举 → 描述符 JSON 形状 → 创建实例 → 派发 OnStart/OnUpdate/OnFixedUpdate
+> （含 fixedDt 传参）→ 逐种 `FieldKind` 的 JSON 往返 → 销毁」整条链路，
+> MinGW Debug/Release 与 MSVC Debug 三配置全绿。
+>
+> 落地形态与本文档 §4 的规划一致，但**放弃了「复用 PluginManager」那个设想**（理由见 3.1 行）。
+> 关键新增：`Engine/include/ShitEngine/CApi/ShitScriptHostApi.h`（反向 C 表）、
+> `Engine/include/ShitEngine/Scripting/{ScriptBridge,ManagedComponent}.h`、
+> `Scripting/src/ShitScriptHost.Native/`（原生 hostfxr shim）、
+> `Scripting/src/ShitScriptHost.Managed/`（托管宿主）。
+>
+> **3.2 带来一处必须知道的重构**：`Component` 新增虚函数 `getTypeInfo()`，
+> 引擎 4 处 + 编辑器 5 处的 `TypeRegistry::Get(typeid(*comp))` 全部改走它。
+> 原因：`ManagedComponent` 是一个 C++ 类服务 N 个托管脚本类型，RTTI 只会给出
+> `"ManagedComponent"` —— 不改就是「同对象挂两个脚本时后者静默覆盖前者」+
+> 「`.scene` 里托管组件的类型名丢失、重开场景字段全丢」。
+>
+> `Scripting/` 下已交付托管侧 SDK（`ShitEngine.Scripting`，`net10.0`），
 > 含 `ScriptBehaviour` 全部生命周期钩子、`[Export]` / `[ScriptComponent]` / `[NativeComponent]`
 > 特性、`ExportScanner`（`[Export]` → 可直接填 `TypeInfo` 的描述数据）、
 > `GameObject`/`Component`/`Transform`/`ComponentRef<T>`/`Scene`/`Time`/`Input`/`Debug`
@@ -451,12 +469,64 @@ typedef struct ShitApiTable {
 
 | # | 动作 | 验收 | 状态 |
 |---|------|------|------|
-| 3.1 | `ShitScriptHost.dll`：hostfxr 初始化、程序集加载、导出 ABI v2 的 4 个函数、异常 → `ST_CORE_ERROR` 回传 | 能被现有 `PluginManager` 当插件加载 | ⬜ 待做（**C ABI 已就绪**，只剩 hostfxr + 四接口实现） |
-| 3.2 | `ManagedComponent`（`Behavior` 子类 + `GCHandle`）+ `ScriptTypeRegistry`（托管类型 → `TypeInfo`，字段走 accessor） | `Add Component` 菜单出现 C# 类型 | ⬜ 待做（输入侧 `ExportScanner` 已就绪） |
+| 3.1 | `ShitScriptHost.dll`：hostfxr 初始化、程序集加载、导出反向 ABI 的 13 个函数、异常 → `ST_CORE_ERROR` 回传 | 能被现有 `PluginManager` 当插件加载 | ✅ **完成**：原生 nethost shim（`Scripting/src/ShitScriptHost.Native/`）+ 托管宿主（`Scripting/src/ShitScriptHost.Managed/`）；**不复用 PluginManager**（见下注） |
+| 3.2 | `ManagedComponent`（`Behavior` 子类 + `GCHandle`）+ `ScriptTypeRegistry`（托管类型 → `TypeInfo`，字段走 accessor） | `Add Component` 菜单出现 C# 类型 | ✅ **完成**：`ManagedComponent` + `ScriptBridge`（描述符→`TypeInfo` 翻译 + accessor 安装）；**新增 `Component::getTypeInfo()` 虚函数**（见下注） |
 | 3.3 | `ShitEngine.Scripting.dll`：`ScriptBehaviour` 基类、`OnStart/OnUpdate/OnFixedUpdate/OnCollision*`、`[Export]`、`GetComponent<T>()`/`Instantiate`/`Destroy` 托管包装 | 见下 | ✅ **完成**：`Scripting/`（109 用例绿，零警告） |
-| 3.4 | 编辑器：`.csproj` 模板 + `ScriptBuilder` 分流（`detectToolchain` 加 `dotnet` 分支，`scriptbuilder.cpp:20-30`）+ `Project` 脚本类型字段 + `.cs` 资产图标 | `Ctrl+B` 编译 C# | ⬜ 待做 |
-| 3.5 | 热重载：collectible `AssemblyLoadContext` 卸载 + 场景快照恢复（复用 `preview.cpp:199-272` 的流程骨架） | 改代码 → 场景对象位置不丢 | ⬜ 待做 |
-| 3.6 | 导出：`gameexporter` 加「程序集 + .NET 运行时」装配；`collectSdkBinaries`（`gameexporter.cpp:58-89`）扩展 | 导出包双击可跑 | ⬜ 待做 |
+| 3.4 | 编辑器：`.csproj` 模板 + `ScriptBuilder` 分流（`detectToolchain` 加 `dotnet` 分支）+ `Project` 脚本类型字段 + `.cs` 资产图标 | `Ctrl+B` 编译 C# | ✅ **完成**：`Project::ScriptLanguage` + 两套模板 + `ScriptBuilder::buildCSharp()` + `.cs` 图标；语言**只在创建时可选** |
+| 3.5 | 热重载：collectible `AssemblyLoadContext` 卸载 + 场景快照恢复（复用 `preview.cpp:199-272` 的流程骨架） | 改代码 → 场景对象位置不丢 | ✅ **完成**：`ScriptBridge::ReloadWithSceneBarrier()` 三步编排 + `EnginePreview::reloadManagedScripts()`；**保留场景对象**（与 C++ 插件热重载相反） |
+| 3.6 | 导出：`gameexporter` 加「程序集 + .NET 运行时」装配；`collectSdkBinaries` 扩展 | 导出包双击可跑 | ✅ **完成**：`collectDotnetPayload()` 收程序集+依赖+runtimeconfig+deps.json + 自包含运行时（+60MB）+ `scriptAssembly` 键 |
+
+**注（3.1 / 3.2 / 3.5 / 3.6 实际落地时的五处关键决策）**：
+
+1. **不复用 `PluginManager` 加载托管宿主**（推翻 §4 第 2 条的设想）。
+   本文档原文说「`ShitScriptHost.dll` 实现同样 4 个导出函数，加载/卸载/来源标记零改动」。
+   落地时放弃，因为那条路会把**两种完全不同的东西**塞进同一个抽象：
+   C++ 插件是「DLL 里 `RegisterPluginTypes()` 在引擎进程内直接调 `TypeRegistry::Register`」；
+   托管宿主是「类型定义在 CLR 里、factory 必须回调 `Host_CreateInstance`，而且类型
+   **本来就不在引擎的 TypeRegistry 里** —— 需要先问宿主『你有哪些类型』再翻译成 `TypeInfo`」。
+   后者是一段引擎必须主动执行的**注册流程**，不是一次 DLL 回调。强行合并的后果是
+   `PluginManager` 里出现「如果这个插件是托管的就…」的分支，而那个分支做的事
+   （描述符翻译、访问器安装）与插件加载毫无关系。分开之后两边各自简单：
+   `PluginManager` 一行不改，`ScriptBridge` 只管托管。共享的只是最底下 30 行 LoadLibrary 包装。
+
+2. **`Component::getTypeInfo()`：一个必须做的重构，否则 3.2 不可能对**。
+   `ManagedComponent` 是**一个 C++ 类服务 N 个托管脚本类型**（`Player` / `Enemy` / `Bullet`…）。
+   若类型身份仍由 `typeid(*comp)` 决定，三条同时坏掉：
+   ① 所有脚本拿到同一个 typeId → `GameObject` 的组件容器是 `unordered_map<typeId, …>`，
+   同一对象挂第二个脚本时**前者被静默替换**（无报错、行为全错）；
+   ② `.scene` 里托管组件的 `type` 写成 `"ManagedComponent"` → 重开场景脚本全变基类、
+   `[Export]` 字段一个都恢复不出来；
+   ③ 检查器按 `ManagedComponent` 的字段集渲染，而不是脚本自己的 `[Export]`。
+   解法：`Component` 加虚函数 `getTypeInfo()`（默认 `TypeRegistry::Get(typeid(*this))`，
+   对原生派生类自动正确），`ManagedComponent` 覆写返回脚本自己的 `TypeInfo`。
+   **引擎 4 处 + 编辑器 5 处**调用点全部迁移。下游完全看不出差别 ——
+   与 `FieldInfo::read/write` 访问器消掉「原生/托管」差异是同一个手法。
+
+3. **字段值走 JSON，不设计跨语言 `ShitValue` 联合体**。
+   `.scene` 本来就是 JSON，而 `FieldCodec` 已经把「`FieldValue` ↔ JSON」的每一种 kind
+   写过一遍并被测试钉住。再造一个跨语言变体类型等于把那张验证过的映射表**手抄第二遍**，
+   而「两份实现慢慢漂移」正是 Phase 1 花整轮删掉的东西（`AUDIT.md` S3/S7/S8）。
+   代价是编解码开销，但它**不在每帧热路径上**：钩子是纯函数调用，
+   只有检查器回读与场景存盘走 JSON。真成瓶颈时正确做法是给**标量**追加一组
+   专用快速函数在表末尾（只追加的规则让这条路一直敞着），而不是现在为它设计新结构。
+
+4. **热重载的屏障与 C++ 插件**相反**：保留对象，只释放 `GCHandle`**。
+   C++ 插件热重载的屏障是「销毁场景对象」（组件的 vtable 在 DLL 里，`FreeLibrary` 后虚调用即 UAF）。
+   托管脚本的 `ManagedComponent` 是引擎 DLL 里的**真 C++ 对象**，销毁它等于丢掉场景数据
+   （位置、已改字段）—— 那正是 3.5 验收明确要求**不能**发生的事。
+   托管侧真正的屏障是 `GCHandle`：旧程序集一卸载，它指向已解除映射的代码。
+   所以顺序是「保留对象 → 每个组件释放托管实例 → 卸载/重载程序集 → 重建实例」，
+   封在 `ScriptBridge::ReloadWithSceneBarrier()` 里，因为顺序写反就是 UAF，
+   而「记住三步顺序」不该是每个调用方的负担。
+
+5. **端到端验证必须由 C 写、且允许 SKIP**。
+   `Tests/scripthost_e2e.c`（53 项断言，**C 编译器编译**）在真实 CLR 里跑完整链路。
+   用 C 而不是 C# 写：它验证的是**跨语言边界**，用 C# 写会绕开边界
+   （那只能证明「托管逻辑对」，证明不了「原生能调到它」）。
+   与 `scripthost_smoke.c`（只验证 CLR 能否 boot）分开，失败时能一眼区分是哪一层。
+   两者都允许 **ctest SKIP（返回码 77）**：没有 .NET 的机器上宿主起不来是
+   **设计好的降级路径**（引擎必须能在纯 C++ / headless / CI 环境下工作），不是缺陷 ——
+   把它们判红只会训练人忽略红色。
 
 **注（3.3 实际落地时的两处细化）**：
 

@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ShitScriptHost.Managed —— C# 脚本宿主的**托管部分**（阶段 3.1/3.2/3.5）。
+
+    它不是用户引用的程序集（那是 ShitEngine.Scripting），而是引擎加载的宿主：
+    负责启动后的一切 —— 把引擎的 C ABI 包成四个后端、扫描脚本程序集、
+    管理脚本实例、派发钩子、读写 [Export] 字段、热重载。
+
+    为什么拆成"原生 shim + 托管程序集"两个产物（见 ShitScriptHost.Native）：
+    引擎用 `LoadLibrary` + `GetProcAddress` 拿 `Shit_CreateScriptHostApi`，
+    那必须是**原生导出符号**；而真正的逻辑全在 C# 里。原生 shim 只做一件事：
+    boot CoreCLR（hostfxr）→ 加载本程序集 → 调一个 [UnmanagedCallersOnly] 入口。
+    这样"怎么启动 CLR"与"宿主逻辑"彻底分离，后者可被单元测试直接实例化。
+
+    AllowUnsafeBlocks：需要 `Marshal.GetDelegateForFunctionPointer`、
+    `GCHandle`、以及 `[UnmanagedCallersOnly]` 的函数指针（C ABI 表由托管侧
+    填充时必须能取到原生可调用的函数指针）。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>ShitScriptHost.Managed</AssemblyName>
+    <RootNamespace>ShitEngine.Hosting</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <EnablePlatformAnalyzer>false</EnablePlatformAnalyzer>
+    <!-- 宿主是运行时组件，不发布为包 -->
+    <IsPackable>false</IsPackable>
+    <!-- 单文件/裁剪会破坏反射扫描（Directory.Build.props 已关，这里再显式钉一次：
+         宿主**依赖**运行期反射枚举脚本类型，裁剪掉就等于脚本全丢） -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <IsAotCompatible>false</IsAotCompatible>
+
+    <!--
+      **必须生成 runtimeconfig.json**（类库默认不生成）。
+
+      原生 shim 用 `hostfxr_initialize_for_runtime_config` 启动 CLR，
+      而那个函数**只认 .runtimeconfig.json** —— 它从里面读目标框架版本，
+      再据此挑选并加载对应的 CoreCLR。没有这个文件，hostfxr 会直接返回
+      错误码，而症状是"宿主 DLL 加载了但 Shit_CreateScriptHostApi 返回 NULL"，
+      完全没有线索。
+
+      GenerateRuntimeConfigurationFiles 是让 SDK 为类库也产出它的开关。
+    -->
+    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <!-- hostfxr 需要它作为"应用入口程序集"的标识；类库没有入口，
+         但 runtimeconfig 里必须有一个 assembly 名，用它自己即可。 -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 引用托管 SDK：宿主要用 ScriptBehaviour / ExportScanner / FieldValue /
+         四个后端接口。ProjectReference 而非包引用——这是同一仓库的两个工程，
+         版本永远同步。 -->
+    <ProjectReference Include="../ShitEngine.Scripting/ShitEngine.Scripting.csproj" />
+  </ItemGroup>
+
+</Project>

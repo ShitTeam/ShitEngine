@@ -63,6 +63,15 @@ if(BUILD_EDITOR)
     endif()
 endif()
 
+# C# 脚本宿主（ShitScriptHost.dll，阶段 3.1）
+#
+# **可选**：需要 .NET SDK + host pack（nethost）。找不到时该子目录自行打印
+# 一行说明并跳过，引擎与 C++ 插件完全不受影响 —— 引擎侧 ScriptBridge 加载不到
+# 宿主 DLL 时按"脚本不可用"降级，这是设计好的路径（见 ScriptBridge.h）。
+# 放在 Engine 之后（它要 include Engine 的 C ABI 头）、**Tests 之前**
+#（Tests 里的 scripthost_smoke 目标依赖本 target 存在与否）。
+add_subdirectory(Scripting/src/ShitScriptHost.Native)
+
 # 单元测试（doctest + ctest）
 # 默认 ON：测试是纯本地构建产物，不进入 SDK 打包，对下游零影响；
 # CI 只需 `ctest --test-dir <build>` 即可。用 -DBUILD_TESTS=OFF 可关闭。

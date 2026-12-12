@@ -52,6 +52,33 @@ public:
     bool reloadProjectPlugins(const QString &configPath,
                               const std::function<bool()> &onDllReplaced = {});
 
+    /**
+     * @brief C# 脚本热重载（阶段 3.5）—— 与 `reloadProjectPlugins` 同构，但屏障不同
+     *
+     * **为什么不能复用插件那条路**：C++ 插件热重载的屏障是"销毁场景对象"，
+     * 因为组件的 vtable 在 DLL 里。托管脚本的屏障是"释放 `GCHandle`"：
+     * `ManagedComponent` 是引擎 DLL 里的真 C++ 对象（**不能销毁**，销毁就丢
+     * 场景数据了），但它持有指向 CLR 的强引用；旧程序集一卸载，那个
+     * `GCHandle` 就指向已解除映射的代码 —— UAF。
+     *
+     * 所以顺序是：**保留场景对象**（位置/字段值全在引擎侧，天然不丢）
+     * → 让每个 `ManagedComponent` 释放托管实例 → 卸载/重载程序集
+     * → 重新建实例。`ScriptBridge::ReloadWithSceneBarrier` 已经把这三步
+     * 封好了，这里只负责"当前上下文"与日志。
+     *
+     * @param assemblyPath 新脚本程序集路径；空 = 原地重载
+     * @return 成功返回 true
+     */
+    bool reloadManagedScripts(const QString &assemblyPath = {});
+
+    /// @brief C# 脚本是否可用（宿主已加载）
+    bool hasManagedScripts() const;
+
+    /// @brief 加载 C# 脚本宿主（项目为 C# 脚本工程时由 mainwindow 调）
+    /// @param hostDllPath ShitScriptHost.dll 路径
+    /// @param assemblyPath 脚本程序集路径
+    bool loadManagedScripts(const QString &hostDllPath, const QString &assemblyPath);
+
     /// 设置运行状态：true=引擎逻辑运行，false=暂停（画面静止）
     void setPlaying(bool playing);
 

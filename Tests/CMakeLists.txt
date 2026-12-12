@@ -33,6 +33,8 @@ add_executable(ShitEngineTests
     # ── C ABI（阶段 2.4）──
     test_capi.cpp
     capi_smoke.c
+    # ── 托管脚本身份（阶段 3.2；不依赖 .NET，四平台可跑）──
+    test_managed_identity.cpp
 )
 
 # capi_smoke.c 必须由 **C 编译器**编译，不能跟着 C++ 走。
@@ -73,3 +75,71 @@ add_test(NAME ShitEngineTests COMMAND ShitEngineTests)
 set_tests_properties(ShitEngineTests PROPERTIES
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     TIMEOUT 120)
+
+# ── C# 脚本宿主引导冒烟测试（阶段 3.1）──
+#
+# 独立可执行而不是塞进 ShitEngineTests：它要**真的启动 CoreCLR**，
+# 那会往进程里塞一整套 .NET 运行时状态。混进主测试套件会让"引擎单元测试"
+# 多一个 .NET 依赖，而主套件的价值恰恰在于它能在任何 headless 环境跑。
+#
+# 允许 SKIP（ctest 返回码 77）：没有 .NET 运行时的机器上宿主起不来是
+# **设计好的降级路径**，不是缺陷。CI 的部分平台（Linux/macOS 的某些 job）
+# 没装 .NET —— 把它们判红只会训练人忽略红色。
+if(TARGET ShitScriptHost)
+    add_executable(ShitScriptHostSmoke scripthost_smoke.c)
+    target_include_directories(ShitScriptHostSmoke PRIVATE
+        "${CMAKE_SOURCE_DIR}/Engine/include")
+    target_link_libraries(ShitScriptHostSmoke PRIVATE ${CMAKE_DL_LIBS})
+    set_source_files_properties(scripthost_smoke.c PROPERTIES LANGUAGE C)
+    if(MSVC)
+        set_source_files_properties(scripthost_smoke.c PROPERTIES COMPILE_OPTIONS "/std:c11")
+    else()
+        set_source_files_properties(scripthost_smoke.c PROPERTIES COMPILE_OPTIONS "-std=c11")
+    endif()
+    set_target_properties(ShitScriptHostSmoke PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME ShitScriptHostSmoke COMMAND ShitScriptHostSmoke)
+    set_tests_properties(ShitScriptHostSmoke PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        TIMEOUT 120
+        SKIP_RETURN_CODE 77)
+
+    # ── C# 脚本端到端验证（Phase 3.1 + 3.2 验收核心）──
+    #
+    # 与上面的引导冒烟测试分开：那个只验证"CLR 能起来"，这个验证
+    # "类型扫描 → 实例创建 → 钩子派发 → 字段读写"整条链路。
+    # 后者需要示例脚本程序集，而那是另一份构建产物（dotnet build），
+    # 因此单独一个可执行 + 单独一个 ctest 用例，失败时能一眼区分是哪一层。
+    add_executable(ShitScriptHostE2E scripthost_e2e.c)
+    target_include_directories(ShitScriptHostE2E PRIVATE
+        "${CMAKE_SOURCE_DIR}/Engine/include")
+    target_link_libraries(ShitScriptHostE2E PRIVATE ${CMAKE_DL_LIBS})
+    set_source_files_properties(scripthost_e2e.c PROPERTIES LANGUAGE C)
+    if(MSVC)
+        set_source_files_properties(scripthost_e2e.c PROPERTIES COMPILE_OPTIONS "/std:c11")
+    else()
+        set_source_files_properties(scripthost_e2e.c PROPERTIES COMPILE_OPTIONS "-std=c11")
+    endif()
+    set_target_properties(ShitScriptHostE2E PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_dependencies(ShitScriptHostE2E ShitScriptHost)
+
+    # 示例脚本程序集：构建并拷到 bin/（端到端测试的输入）
+    set(_SAMPLE_PROJ "${CMAKE_SOURCE_DIR}/Scripting/samples/SampleScripts/SampleScripts.csproj")
+    if(EXISTS "${_SAMPLE_PROJ}")
+        add_custom_command(TARGET ShitScriptHostE2E POST_BUILD
+            COMMAND "${DOTNET_EXECUTABLE}" build "${_SAMPLE_PROJ}"
+                    -c $<IF:$<CONFIG:Debug>,Debug,Release> --nologo -v quiet
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${CMAKE_SOURCE_DIR}/Scripting/samples/SampleScripts/bin/$<IF:$<CONFIG:Debug>,Debug,Release>/net10.0"
+                    "${CMAKE_BINARY_DIR}/bin"
+            COMMENT "构建示例脚本程序集（端到端测试用）"
+        )
+    endif()
+
+    add_test(NAME ShitScriptHostE2E COMMAND ShitScriptHostE2E)
+    set_tests_properties(ShitScriptHostE2E PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        TIMEOUT 120
+        SKIP_RETURN_CODE 77)
+endif()
