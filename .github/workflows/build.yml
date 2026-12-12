@@ -20,6 +20,116 @@ env:
 
 jobs:
 
+  # ── 反射代码一致性（防盲区）──
+  # 其余 job 用 BUILD_TOOLS=OFF 编译（使用已提交的 .gen.h）。若改了 SHIT_REFLECT 头
+  # 而忘记重新生成，那些 job 照样绿，但 FieldInfo 偏移会与实际结构错位 → 编辑器与
+  # 序列化按错误偏移 memcpy（内存破坏级）。此 job 以 BUILD_TOOLS=ON 重新生成并与
+  # 已提交版本对比，不一致直接红。
+  check-reflection:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          # X11/Wayland/音频开发库必须安装：BUILD_TOOLS=ON 触发完整引擎配置，
+          # FetchContent 配置 SDL3 时在 Linux 上强制要求 X11 或 Wayland（同 build-linux job）
+          sudo apt-get install -y ninja-build cmake g++ llvm-dev libclang-dev \
+            libgl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libxss-dev libxtst-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libwayland-dev
+
+      - name: Configure (BUILD_TOOLS=ON)
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TOOLS=ON
+          -DBUILD_EDITOR=OFF
+          -DBUILD_RUNTIME=OFF
+
+      - name: Regenerate reflection code
+        run: cmake --build build --target reflect
+
+      - name: Fail if generated code is stale
+        run: |
+          if ! git diff --exit-code Engine/generated; then
+            echo "::error::反射 .gen.h 与头文件不一致——修改 SHIT_REFLECT 头后未重新生成"
+            echo "::error::本地: cmake -B <build> -DBUILD_TOOLS=ON 后构建（自动重扫），或 cmake --build . --target run-reflectionscanner"
+            git diff --stat Engine/generated
+            exit 1
+          fi
+
+  # ── 单元测试（doctest + ctest）──
+  # 独立 job，Linux + 无 Qt + headless：最快拿到红绿反馈，且不依赖 GPU/声卡。
+  # 测试只覆盖引擎的「非图形部分」（反射/序列化/对象模型/固定步/路径解析），
+  # 因此不需要 X11 或窗口系统；SDL 仍需编译（引擎链接它），故装最小开发库。
+  test:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake g++ \
+            libgl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libxss-dev libxtst-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libwayland-dev
+
+      - name: Configure (tests only)
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TOOLS=OFF
+          -DBUILD_EDITOR=OFF
+          -DBUILD_RUNTIME=OFF
+          -DBUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+  # ── C# 脚本 SDK / 宿主（托管侧）──
+  # 独立 job 的理由：托管侧是**完全独立的 .NET 工程**，不参与 CMake 构建。
+  # 平台构建 job 里 CMake 只在「恰好找到 .NET SDK + win-x64 host pack」时
+  # 才会顺带构建宿主；Linux/macOS runner 通常没有，于是该 target 直接跳过，
+  # 托管侧代码在 CI 上**一行都没编过**也不会红。这个 job 补上这个洞。
+  #
+  # setup-dotnet@v4 是必需的：runner 预装的 SDK 版本随镜像漂移
+  # （windows-2025 实测是 9.0.x），而 Directory.Build.props 锁的是 net10.0。
+  # 不钉住版本就会出现「本地能编、CI 报 NETSDK1045」。
+  dotnet:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # SDK 本体零警告门槛（TreatWarningsAsErrors 已在 Directory.Build.props 开启，
+      # 因此"能构建"就等于"零警告"）。
+      - name: Build ShitEngine.Scripting (zero-warning gate)
+        run: dotnet build Scripting/src/ShitEngine.Scripting/ShitEngine.Scripting.csproj -c Release --nologo
+
+      # 跨语言契约测试：C++ 侧 FieldKind / AssetType / KeyCode 的数值镜像。
+      # 这些数值是二进制契约，C++ 加一项而托管侧忘了改时，编译期毫无错误可言，
+      # 只能靠这里逐个写死数字的断言拦住"静默串类型"。
+      - name: Run managed tests
+        run: >
+          dotnet test Scripting/tests/ShitEngine.Scripting.Tests/ShitEngine.Scripting.Tests.csproj
+          -c Release --nologo --verbosity normal
+
   # ── Windows (MSVC) ──
   build-windows:
     runs-on: windows-2025
@@ -42,6 +152,17 @@ jobs:
           version: '6.8.*'
           cache: true
 
+      # .NET 10 必须显式装：本 job 会通过 CMake 构建 C# 脚本宿主
+      # （Scripting/src/ShitScriptHost.Native），而它要 `dotnet build` 一个
+      # net10.0 的托管工程。runner 预装的是 9.0.x —— CMake 的探测只看
+      # 「dotnet 在不在 + 有没有 win-x64 host pack」，两者 9.0.6 都满足，
+      # 于是 target 会被创建，然后在 POST_BUILD 阶段报 NETSDK1045。
+      # 装成 10.0.x 后宿主才真正被编出来，SDK 包才会带上宿主四件套。
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Configure CMake
         run: |
           cmake -B build -G Ninja `
@@ -52,6 +173,9 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
 
       - name: Package SDK
         run: cmake --install build --prefix sdk
@@ -70,8 +194,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) { gh release create $tag --title $tag }
+          # 等待 release.yml 创建 Release（带 CHANGELOG 正文）——平台 job 只上传不创建，
+          # 避免 4 平台并发 create 与 release.yml 竞态（先创建者决定正文，CHANGELOG 会丢）
+          $ok = $false
+          for ($i = 0; $i -lt 30; ++$i) {
+            gh release view $tag 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Start-Sleep -Seconds 10
+          }
+          if (-not $ok) { gh release create $tag --title $tag }   # 兜底：release.yml 未就绪时不让上传失败
           Compress-Archive -Path sdk -DestinationPath ShitEngine-Windows-x64.zip -Force
           gh release upload $tag ShitEngine-Windows-x64.zip --clobber
 
@@ -106,6 +237,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
       - name: Package SDK
         run: cmake --install build --prefix sdk
 
@@ -126,8 +260,14 @@ jobs:
         run: |
           tar -czf ShitEngine-Windows-MinGW-x64.tar.gz sdk
           $tag = $env:GITHUB_REF_NAME
-          gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) { gh release create $tag --title $tag }
+          # 等待 release.yml 创建（同 MSVC job：平台 job 只上传不创建，防竞态）
+          $ok = $false
+          for ($i = 0; $i -lt 30; ++$i) {
+            gh release view $tag 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Start-Sleep -Seconds 10
+          }
+          if (-not $ok) { gh release create $tag --title $tag }
           gh release upload $tag ShitEngine-Windows-MinGW-x64.tar.gz --clobber
 
   # ── Linux (GCC) ──
@@ -170,6 +310,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
       - name: Package SDK
         run: cmake --install build --prefix ${{ github.workspace }}/sdk
 
@@ -191,7 +334,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tar -czf ShitEngine-Linux-x64.tar.gz sdk
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}"
+          # 等待 release.yml 创建（平台 job 只上传不创建，防并发 create 竞态丢 CHANGELOG 正文）
+          ok=0
+          for i in $(seq 1 30); do
+            if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then ok=1; break; fi
+            sleep 10
+          done
+          [ "$ok" = 1 ] || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}"
           gh release upload "${GITHUB_REF_NAME}" ShitEngine-Linux-x64.tar.gz --clobber
 
   # ── macOS (Clang) ──
@@ -218,6 +367,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
       - name: Package SDK
         run: cmake --install build --prefix ${{ github.workspace }}/sdk
 
@@ -237,5 +389,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tar -czf ShitEngine-macOS-x64.tar.gz sdk
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}"
+          # 等待 release.yml 创建（平台 job 只上传不创建，防并发 create 竞态丢 CHANGELOG 正文）
+          ok=0
+          for i in $(seq 1 30); do
+            if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then ok=1; break; fi
+            sleep 10
+          done
+          [ "$ok" = 1 ] || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}"
           gh release upload "${GITHUB_REF_NAME}" ShitEngine-macOS-x64.tar.gz --clobber

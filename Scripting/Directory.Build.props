@@ -1,0 +1,40 @@
+<Project>
+
+  <!--
+    ShitEngine 托管侧（C#）统一构建约定 —— 仅作用于 Scripting/ 子树。
+
+    与 C++ 侧的一致性来源：
+      · 一个编译器警告都不放过（对齐 CMakeLists 里的严格编译选项 /AGENTS.md「先绿再提交」）
+      · Nullable 全开：C++ 侧没有空指针安全，C# 侧不该把这个唯一优势也丢掉
+      · ImplicitUsings 关闭：与 C++ 的「每个文件写清自己的 include」同一纪律——
+        隐式 using 会让「这个文件依赖 System.Linq」在源码里不可见
+      · 显式 langversion 而非 latest 隐式跟随 SDK：CI 与本机 SDK 小版本差异
+        不应改变语义（C++ 侧同样锁定 C++20）
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+
+    <!-- 警告即错误：与 C++ 侧「编译有警告先修掉」一致，避免降级成习惯 -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningLevel>9999</WarningLevel>
+    <AnalysisLevel>latest-minimum</AnalysisLevel>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+
+    <!-- 确定性产物：同一源码两次构建必须字节一致（CI 可复核） -->
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+
+    <!-- 不做单文件发布 / AOT 裁剪：托管宿主按需 ALC 加载，裁剪会破坏反射扫描 -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <IsAotCompatible>false</IsAotCompatible>
+
+    <!-- 文档：公开 API 一律写 XML 注释，但缺注释不阻断构建（CS1591） -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+</Project>

@@ -146,6 +146,10 @@ private:
     void applyInputMappingsToEngine();                  ///< 项目 inputMappings → 引擎热编译
     void resetToEmptyScene();                           ///< 清空场景（保留 scene_camera/game_camera）
     void onBuildFinished(bool success);                 ///< 构建结束：成功后触发插件热重载
+    /// 接入项目的 C# 脚本宿主（必须在场景加载**之前**调；失败时日志红字 + 状态栏）
+    bool loadProjectManagedScripts();
+    /// C# 脚本构建收尾（onBuildFinished 的 C# 分支：热重载程序集，不碰插件 DLL）
+    void onManagedBuildFinished(bool success);
     void enterPlayMode();                               ///< 进入运行态（引擎跑逻辑、暂停按钮启用）
     void exitPlayMode();                                ///< 停止运行：恢复运行前快照（Unity 语义）
     // ------------------------

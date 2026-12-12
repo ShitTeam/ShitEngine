@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_Behavior() {
-    Shit::ReflectType("Behavior", sizeof(Behavior))
+    Shit::ReflectType("Behavior", sizeof(Behavior), "Shit::Behavior")
         .Base("Component")
         .Field("m_isStarted",
             &Shit::Behavior::m_isStarted, "bool")

@@ -1,6 +1,7 @@
 #include "projectwizard.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -51,12 +52,26 @@ ProjectWizard::ProjectWizard(QWidget *parent)
     sdkRow->addWidget(m_sdkEdit, 1);
     sdkRow->addWidget(sdkBtn);
 
-    m_scriptsCheck = new QCheckBox(tr("生成 C++ 脚本工程（插件 DLL，含反射扫描）"), this);
+    m_scriptsCheck = new QCheckBox(tr("生成脚本工程"), this);
     m_scriptsCheck->setChecked(true);
+
+    // 脚本语言选择（P35 / Phase 3.4）
+    //
+    // **只在创建时可选**，之后不提供切换：C++ 工程是 CMake + 插件 DLL，
+    // C# 工程是 .csproj + 程序集，两者的源文件、构建产物、config.json 键
+    // 全都不一样。中途"切换语言"意味着要么自动迁移（把 .cpp 翻译成 .cs？
+    // 不可能）、要么丢弃现有脚本（用户不会接受）。所以这个选择只在这里出现，
+    // 项目设置页只显示当前语言、不给改 —— 比提供一个会丢代码的开关诚实。
+    m_languageCombo = new QComboBox(this);
+    m_languageCombo->addItem(tr("C#（推荐：热重载快、无需 C++ 工具链）"),
+                             static_cast<int>(Project::ScriptLanguage::CSharp));
+    m_languageCombo->addItem(tr("C++（插件 DLL，含反射扫描）"),
+                             static_cast<int>(Project::ScriptLanguage::Cpp));
 
     form->addRow(tr("项目名"), m_nameEdit);
     form->addRow(tr("位置"), rootRow);
     form->addRow(tr("引擎 SDK"), sdkRow);
+    form->addRow(tr("脚本语言"), m_languageCombo);
     layout->addLayout(form);
     layout->addWidget(m_scriptsCheck);
 
@@ -110,6 +125,12 @@ QString ProjectWizard::sdkDir() const
 bool ProjectWizard::withScripts() const
 {
     return m_scriptsCheck->isChecked();
+}
+
+Project::ScriptLanguage ProjectWizard::scriptLanguage() const
+{
+    const int data = m_languageCombo->currentData().toInt();
+    return static_cast<Project::ScriptLanguage>(data);
 }
 
 QString ProjectWizard::pickProjectRoot(QWidget *parent)

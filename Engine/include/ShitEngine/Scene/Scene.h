@@ -9,6 +9,8 @@
 #include "../Core/Core.h"
 #include "ShitEngine/Core/Log.h"
 #include "ShitEngine/System/System.h"
+#include "ShitEngine/Reflection/TypeRegistry.h"
+#include "ShitEngine/Scene/FixedStepAccumulator.h"
 
 namespace Shit {
 	class System;
@@ -49,8 +51,8 @@ namespace Shit {
 		void update();           ///< 更新所有 System（固定步循环 + 变步长遍历）+ 处理延迟操作
 
 		// --- 固定步长驱动 ---
-		static constexpr float FIXED_TIME_STEP = 1.0f / 60.0f; ///< 固定步长（秒）：onFixedUpdate 与物理模拟的共同节拍
-		static constexpr int MAX_FIXED_STEPS_PER_FRAME = 3;    ///< 单渲染帧最大固定步数（超出丢弃，防死亡螺旋）
+		static constexpr float FIXED_TIME_STEP = FixedStepAccumulator::kDefaultStep; ///< 固定步长（秒）：onFixedUpdate 与物理模拟的共同节拍
+		static constexpr int MAX_FIXED_STEPS_PER_FRAME = FixedStepAccumulator::kDefaultMaxSteps; ///< 单渲染帧最大固定步数（超出丢弃，防死亡螺旋）
 		void destroy(); ///< 销毁所有对象与系统
 
 		/// @brief 是否已注册任何 System（SceneManager 用于自动初始化，防止漏调 init() 导致空场景）
@@ -64,6 +66,20 @@ namespace Shit {
 		/// @brief 遍历全部对象（正式 + pending），返回第一个名为 name 的对象。
 		/// 与 hasEnabledCamera 同理，覆盖 pending 防止运行态漏判。
 		GameObject* findGameObjectByName(const std::string& name);
+
+		/// @brief 收集全部对象指针（正式容器 + 延迟添加队列），**快照**
+		///
+		/// 为什么需要它：运行态新建的对象先进 `m_pendingAdditions`（帧末才并入
+		/// 正式容器），但它们**已经是可以合法使用的对象**——`createGameObject`
+		/// 返回的就是那个指针。只扫 `getGameObjects()` 会让"刚创建的对象"
+		/// 在整整一帧里查不到，于是跨语言句柄解析（`CApi`）会把它误判成
+		/// 已销毁。C++ 侧同样存在这个落差（`findGameObjectByName` 与
+		/// `hasEnabledCamera` 都是特意覆盖 pending 的），这里把它统一收口。
+		///
+		/// 返回的是裸指针快照：调用方可以边遍历边销毁（指针只会变成失效，
+		/// 不会变成悬垂——销毁是延迟的，实际释放发生在帧末/`removeGameObject`
+		/// 的搬移阶段），但**不要在遍历中解引用已销毁对象的成员**。
+		std::vector<GameObject*> collectGameObjects() const;
 
 		void addGameObject(std::unique_ptr<GameObject>&& gameObject);  ///< 延迟添加 GameObject（帧末生效）
 		GameObject* createGameObject(const std::string& name);          ///< 创建并添加 GameObject
@@ -80,7 +96,7 @@ namespace Shit {
 		T* registerSystem() {
 			static_assert(std::is_base_of_v<System, T>, "必须继承自 System 基类");
 
-			auto type_index = std::type_index(typeid(T));
+			const uint32_t typeId = TypeRegistry::TypeIdOf<T>();
 
 			if (hasSystem<T>()) {
 				return getSystem<T>();
@@ -90,11 +106,12 @@ namespace Shit {
 			T* new_system_ptr = new_system.get(); // 返回的指针
 
 			new_system_ptr->setScene(this);
+			new_system_ptr->setTypeId(typeId);
 
 			// 先入表再 init()：System::init() 会补扫场景中未注册的组件并广播 registerComponent。
 			// 若尚未加入 m_systems，新系统将收不到已存在组件的 onComponentAttached，
 			// "组件先加、驱动系统后注册"的补挂机制会失效。
-			m_systemsMap[type_index] = std::unique_ptr<System>(new_system.release());
+			m_systemsMap[typeId] = std::unique_ptr<System>(new_system.release());
 			m_systems.push_back(new_system_ptr);
 			m_isSystemsNeedSort = true;
 
@@ -109,15 +126,15 @@ namespace Shit {
 		void unregisterSystem() {
 			static_assert(std::is_base_of_v<System, T>, "必须继承自 System 基类");
 
-			m_pendingRemoveSystems.push_back(std::type_index(typeid(T))); // 延迟移除
+			m_pendingRemoveSystems.push_back(TypeRegistry::TypeIdOf<T>()); // 延迟移除
 		}
 
 		template <typename T>
 		T* getSystem() {
 			static_assert(std::is_base_of_v<System, T>, "必须继承自 System 基类");
-			auto type_index = std::type_index(typeid(T));
+			const uint32_t typeId = TypeRegistry::TypeIdOf<T>();
 
-			if (auto it = m_systemsMap.find(type_index); it != m_systemsMap.end()) {
+			if (auto it = m_systemsMap.find(typeId); it != m_systemsMap.end()) {
 				return static_cast<T*>(it->second.get());
 			}
 			return nullptr;
@@ -127,7 +144,7 @@ template <typename T>
 			bool hasSystem() {
 				static_assert(std::is_base_of_v<System, T>, "必须继承自 System 基类");
 
-				return m_systemsMap.contains(std::type_index(typeid(T)));
+				return m_systemsMap.contains(TypeRegistry::TypeIdOf<T>());
 			}
 
 			// ── 按字符串名称的系统管理（供编辑器运行时使用） ──
@@ -192,11 +209,11 @@ template <typename T>
 		uint64_t m_generation = 0; ///< 结构代数（编辑器同步用）
 		std::unordered_map<uint64_t, Component*> m_uuidMap; ///< 组件持久 ID → 组件（引用字段寻址）
 
-		std::unordered_map<std::type_index, std::unique_ptr<System>> m_systemsMap; // 注册的系统
+		std::unordered_map<uint32_t, std::unique_ptr<System>> m_systemsMap; // 注册的系统（键 = 稳定 typeId）
 		std::vector<System*> m_systems; // 缓存的系统
-		std::vector<std::type_index> m_pendingRemoveSystems;
+		std::vector<uint32_t> m_pendingRemoveSystems; ///< 待移除系统（typeId）
 		bool m_isSystemsNeedSort = false;
 		bool m_isInited = false;  ///< init() 是否已执行（幂等守卫）
-		float m_fixedAccumulator = 0.0f; ///< 固定步累积器（Scene 级统一时钟：Behavior onFixedUpdate 与物理步进共用）
+		FixedStepAccumulator m_fixedAccumulator; ///< 固定步累积器（Scene 级统一时钟：Behavior onFixedUpdate 与物理步进共用）
 	};
 }

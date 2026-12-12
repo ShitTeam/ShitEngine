@@ -47,7 +47,7 @@ namespace Shit {
 
 		SHIT_META(({.displayName = "Text", .tooltip = "文字内容"}))
 		std::string  m_text;
-		SHIT_META(({.displayName = "Font Path", .tooltip = "字体文件路径"}))
+		SHIT_META(({.displayName = "Font Path", .tooltip = "字体文件路径", .assetType = AssetType::Font}))
 		std::string  m_fontPath;
 		SHIT_META(({.displayName = "Font Size", .tooltip = "字号", .range = {1, 300}}))
 		float        m_fontSize = 24.0f;

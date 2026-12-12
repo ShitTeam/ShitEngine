@@ -32,6 +32,25 @@ namespace Shit {
 	 */
 	class SHIT_API SceneSerializer final {
 	public:
+		/// 当前 .scene 格式版本（写入 toJson，读取时校验）
+		static constexpr int kVersion = 2;
+		/// 永远可读的最低版本（v1 无 version 字段 / 无 parent 字段 → 按根对象加载）
+		static constexpr int kMinSupportedVersion = 1;
+
+		/// @brief 校验文档版本是否可被本引擎加载
+		///
+		/// 规则：
+		///   - 无 `version` 字段 → 视为 v1（历史文件），可读；
+		///   - `version` 非整数 → 拒绝（结构已损坏，继续解析只会静默误读）；
+		///   - 版本 > kVersion → 拒绝，**明确报错而不是静默误解析**——
+		///     旧引擎加载新版本文件时字段语义可能已变（例如容器编码），
+		///     静默部分解析会把"看不懂的字段"当默认值写回，造成用户数据丢失；
+		///   - 版本 < kMinSupportedVersion → 拒绝。
+		///
+		/// @param doc 已解析的 .scene / .prefab JSON
+		/// @param[out] error 失败原因（可传 nullptr）
+		static bool checkVersion(const nlohmann::json& doc, std::string* error = nullptr);
+
 		/// 序列化整个场景（含层级）为 v2 JSON。被排除的对象（如编辑器相机）不落盘，
 		/// 其子对象提升为根（parent=-1）。
 		static nlohmann::json toJson(Scene* scene, const std::vector<std::string>& excludeNames = {});
@@ -43,6 +62,8 @@ namespace Shit {
 		/// 把 JSON 追加实例化进目标场景（对象 + 组件 + 层级 + 相机兜底）。
 		/// 调用方负责前置清场（如编辑器"打开"先删旧对象）；
 		/// 实例化失败仅跳过对应对象，不抛异常、不影响已加载部分。
+		/// @note 版本不兼容时（见 checkVersion）**直接返回、场景保持原样**，
+		///       避免"删了旧对象又没载入新对象"的半毁状态。
 		static void fromJson(const nlohmann::json& doc, Scene* scene);
 	};
 }

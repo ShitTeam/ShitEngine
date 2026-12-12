@@ -5,11 +5,11 @@
 
 namespace Shit {
 inline bool Register_Tilemap() {
-    Shit::ReflectType("Tilemap", sizeof(Tilemap))
+    Shit::ReflectType("Tilemap", sizeof(Tilemap), "Shit::Tilemap")
         .Base("RendererComponent")
         .Field("m_texturePath",
             &Shit::Tilemap::m_texturePath, "std::string")
-        .Meta(Shit::FieldMeta{.displayName = "Texture", .tooltip = "瓦片集纹理路径（sprite sheet）"})
+        .Meta(Shit::FieldMeta{.displayName = "Texture", .tooltip = "瓦片集纹理路径（sprite sheet）", .assetType = AssetType::Texture})
         .Field("m_tileWidth",
             &Shit::Tilemap::m_tileWidth, "int")
         .Meta(Shit::FieldMeta{.displayName = "Tile Width", .tooltip = "单个瓦片在纹理中的像素宽度"})
@@ -25,9 +25,9 @@ inline bool Register_Tilemap() {
         .Field("m_tileWorldSize",
             &Shit::Tilemap::m_tileWorldSize, "Vector2")
         .Meta(Shit::FieldMeta{.displayName = "Tile World Size", .tooltip = "每格世界尺寸（默认=瓦片像素；留 0 自动）"})
-        .Field("m_gridData",
-            &Shit::Tilemap::m_gridData, "std::string")
-        .Meta(Shit::FieldMeta{.displayName = "Grid Data", .tooltip = "序列化载体，由刷图工具自动维护", .readOnly = true})
+        .Field("m_tiles",
+            &Shit::Tilemap::m_tiles, "int")
+        .Meta(Shit::FieldMeta{.displayName = "Tiles", .tooltip = "瓦片网格数据（行主序，由刷图工具维护）", .readOnly = true, .serializeAlways = true})
         .Factory<Tilemap>()
         .Register<Tilemap>();
     return true;

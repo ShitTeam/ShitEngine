@@ -36,6 +36,8 @@ add_library(ShitEngine SHARED
     "src/ShitEngine/Scene/Scene.cpp"
     "src/ShitEngine/Scene/SceneManager.cpp"
     "src/ShitEngine/Scene/SceneSerializer.cpp"
+    "src/ShitEngine/Scene/SceneSerializerVersion.cpp"
+    "src/ShitEngine/Scene/FixedStepAccumulator.cpp"
     # GameObject
     "src/ShitEngine/GameObject/GameObject.cpp"
     "src/ShitEngine/GameObject/ComponentRef.cpp"
@@ -68,6 +70,14 @@ add_library(ShitEngine SHARED
     "src/ShitEngine/System/BehaviorSystem.cpp"
     # Reflection
     "src/ShitEngine/Reflection/TypeRegistry.cpp"
+    "src/ShitEngine/Reflection/FieldKind.cpp"
+    "src/ShitEngine/Reflection/FieldCodec.cpp"
+    # CApi（稳定 C ABI —— 阶段 2.1/2.2/2.3；C# 侧 P/Invoke 的全部内容）
+    "src/ShitEngine/CApi/ShitApi.cpp"
+    "src/ShitEngine/CApi/ShitApiHandles.cpp"
+    # Scripting（托管宿主接入 —— 阶段 3.1/3.2/3.5；不含任何 .NET 依赖）
+    "src/ShitEngine/Scripting/ScriptBridge.cpp"
+    "src/ShitEngine/Scripting/ManagedComponent.cpp"
     # UI
     "src/ShitEngine/UI/UITransform.cpp"
     "src/ShitEngine/UI/UIRendererComponent.cpp"
@@ -125,12 +135,20 @@ set_target_properties(ShitEngine PROPERTIES CXX_STANDARD 20)
 if(BUILD_TOOLS)
     FetchContent_GetProperties(glm)
     FetchContent_GetProperties(SDL3)
+    FetchContent_GetProperties(nlohmann_json)
     set(_ENGINE_REFLECT_INCS "")
     if(glm_SOURCE_DIR)
         list(APPEND _ENGINE_REFLECT_INCS "${glm_SOURCE_DIR}")
     endif()
     if(SDL3_SOURCE_DIR)
         list(APPEND _ENGINE_REFLECT_INCS "${SDL3_SOURCE_DIR}/include")
+    endif()
+    # nlohmann/json：反射头里只有 AnimationClip.h 直接 #include <nlohmann/json.hpp>
+    # （toJson/fromJson 的签名要它）。**缺少这条路径的后果是静默的**：
+    # libclang 解析失败后该文件被计入"含反射标记"却不产出任何类型，
+    # 既没有 error 也没有 gen 输出——扫描器只打印总的 "Scanned N files"。
+    if(nlohmann_json_SOURCE_DIR)
+        list(APPEND _ENGINE_REFLECT_INCS "${nlohmann_json_SOURCE_DIR}/include")
     endif()
     setup_reflection_scan(engine
         "${CMAKE_CURRENT_SOURCE_DIR}/include/ShitEngine"
@@ -181,7 +199,7 @@ _install_fetch_headers(SDL3_ttf     SDL3_ttf      "include/SDL3_ttf"    "*.h")
 _install_fetch_headers(glm          glm           "glm"                 "*.*")
 _install_fetch_headers(json         nlohmann_json "include/nlohmann"    "*.hpp")
 
-# 库文件（Debug 自动加 -d 后缀）
+# 库文件（所有配置统一 ShitEngine.dll，无 -d 后缀——见上方 set_target_properties 的插件 ABI 说明）
 install(TARGETS ShitEngine
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -195,6 +213,14 @@ install(TARGETS ShitEngine
 #           部分 vendored 库（如 SDL3_mixer 的 wavpack/mpg123）输出到 _deps 子目录
 if(WIN32)
     install(CODE "
+        # 清理目标目录中陈旧的引擎 DLL 变体：旧命名 libShitEngine.dll / ShitEngine-d.dll
+        # 会随历次 install 残留（install 只增不删），SDK 消费者可能静默链到旧引擎
+        file(GLOB _STALE_ENGINE
+             \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/ShitEngine*\"
+             \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/libShitEngine*\")
+        foreach(_s IN LISTS _STALE_ENGINE)
+            file(REMOVE \"\${_s}\")
+        endforeach()
         file(GLOB _SDK_DLLS \"${CMAKE_BINARY_DIR}/bin/*.dll\")
         foreach(_f IN LISTS _SDK_DLLS)
             file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\"
@@ -203,6 +229,12 @@ if(WIN32)
     ")
 elseif(APPLE)
     install(CODE "
+        file(GLOB _STALE_ENGINE
+             \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/libShitEngine*\"
+             \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/ShitEngine*\")
+        foreach(_s IN LISTS _STALE_ENGINE)
+            file(REMOVE \"\${_s}\")
+        endforeach()
         file(GLOB_RECURSE _SDK_LIBS
             \"${CMAKE_BINARY_DIR}/lib/*.dylib\"
             \"${CMAKE_BINARY_DIR}/_deps/*/lib/*.dylib\")
@@ -213,6 +245,12 @@ elseif(APPLE)
     ")
 else()
     install(CODE "
+        file(GLOB _STALE_ENGINE
+             \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/libShitEngine*\"
+             \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/ShitEngine*\")
+        foreach(_s IN LISTS _STALE_ENGINE)
+            file(REMOVE \"\${_s}\")
+        endforeach()
         file(GLOB_RECURSE _SDK_LIBS
             \"${CMAKE_BINARY_DIR}/lib/*.so*\"
             \"${CMAKE_BINARY_DIR}/_deps/*/lib/*.so*\")
@@ -222,6 +260,93 @@ else()
         endforeach()
     ")
 endif()
+
+# ── 托管 SDK（ShitEngine.Scripting.dll）→ SDK lib/dotnet/ ─────────────────
+# 这是**用户 C# 脚本工程编译时引用的 API 面**（等价 UnityEngine.dll），
+# 不是引擎的运行时依赖，所以放 lib/dotnet/ 而不是 bin/ ——
+# bin/ 是"进程启动时要能 LoadLibrary 到的东西"，把编译期引用混进去
+# 会让 SDK 消费者以为它是运行时库。
+#
+# 三个消费者按同一约定解析这个目录，改路径必须三处一起改：
+#   1. `Editor/project.cpp`  的 `createCSharpScriptProject()` → 渲染模板的 {{SCRIPTING_DIR}}
+#   2. `Editor/gameexporter.cpp` 的 `scriptingSdkDir()`        → 导出时找托管程序集
+#   3. `Editor/mainwindow.cpp` 的 `onBuildScripts()`           → 传 `-p:ShitScriptingDir=`
+#
+# ── 为什么用 install(CODE) 动态收集而不是 install(FILES) ─────────────────
+# `ShitEngine.Scripting.dll` 由 `dotnet build` 产出，**不是 CMake target**：
+# 它没有构建依赖关系可挂，configure 阶段它还不存在。`install(FILES)` 会在
+# configure 时报 "file does not exist" 直接失败，把"没装 .NET SDK 的机器
+# 连 C++ 引擎都配置不了"变成现实 —— 而本项目的硬约束是引擎必须能在
+# 完全没有 .NET 的机器上编译和运行。
+#
+# 所以这里与上面 bin/*.dll 的收集方式保持一致：install 阶段 GLOB，
+# 找到就装、找不到就打印一行 STATUS 跳过（纯 C++ 项目本就不需要它）。
+install(CODE "
+    file(GLOB _STALE_DOTNET
+         \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/dotnet/*.dll\")
+    foreach(_s IN LISTS _STALE_DOTNET)
+        file(REMOVE \"\${_s}\")
+    endforeach()
+
+    # 托管程序集可能在两个位置：bin/（ShitScriptHost 的 POST_BUILD 拷进去）
+    # 或 Scripting 各工程的 bin/<cfg>/net10.0/（dotnet build 的原始输出）。
+    # 前者优先 —— 它是构建系统认可的位置。
+    set(_MANAGED_FOUND FALSE)
+    foreach(_dir \"${CMAKE_BINARY_DIR}/bin\")
+        if(EXISTS \"\${_dir}/ShitEngine.Scripting.dll\")
+            file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/dotnet\"
+                 TYPE FILE FILES \"\${_dir}/ShitEngine.Scripting.dll\")
+            set(_MANAGED_FOUND TRUE)
+            break()
+        endif()
+    endforeach()
+
+    if(NOT _MANAGED_FOUND)
+        message(STATUS
+            \"未安装托管 SDK（ShitEngine.Scripting.dll 不存在）—— \"
+            \"C# 脚本项目将无法编译；纯 C++ 项目不受影响。\"
+            \"需要时先构建 ShitScriptHost 目标（会触发 dotnet build）。\")
+    endif()
+")
+
+# ── C# 脚本宿主的托管文件 → SDK bin/ ──────────────────────────────────────
+# 原生 shim（`ShitScriptHost.dll`）boot CLR 时，按**自己所在目录**要求三个
+# 文件同时存在（见 `Scripting/src/ShitScriptHost.Native/src/ShitScriptHostNative.cpp`）：
+#
+#     ShitScriptHost.Managed.dll              ← 托管宿主程序集
+#     ShitScriptHost.Managed.runtimeconfig.json  ← hostfxr 靠它决定框架版本
+#     ShitScriptHost.Managed.deps.json          ← hostfxr 靠它解析依赖
+#
+# ── 为什么这条规则不能省 ─────────────────────────────────────────────────
+# 上面的 `bin/*.dll` 收集只抓 `.dll`，两个 `.json` 一个都抓不到。于是
+# `cmake --install` 出来的 SDK 里 `ShitScriptHost.Managed.dll` 在、两个 json 不在，
+# 导出包带上这一组后宿主动不起来，症状是**双击后进程立刻退出**（或引擎里
+# 一行「宿主未能启动」而脚本全不跑）—— 真机上就是这么复现的。
+#
+# 与 `lib/dotnet/` 那条规则同理用 install(CODE) 动态 GLOB：这些文件由
+# `dotnet build` 产出，不是 CMake target，configure 时可能还不存在。
+install(CODE "
+    set(_HOST_MANAGED
+        \"ShitScriptHost.Managed.dll\"
+        \"ShitScriptHost.Managed.runtimeconfig.json\"
+        \"ShitScriptHost.Managed.deps.json\")
+    set(_MISSING \"\")
+    foreach(_name IN LISTS _HOST_MANAGED)
+        set(_src \"${CMAKE_BINARY_DIR}/bin/\${_name}\")
+        if(EXISTS \"\${_src}\")
+            file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\"
+                 TYPE FILE FILES \"\${_src}\")
+        else()
+            list(APPEND _MISSING \"\${_name}\")
+        endif()
+    endforeach()
+    if(_MISSING)
+        message(STATUS
+            \"未安装 C# 宿主托管文件（\${_MISSING}）—— \"
+            \"导出的 C# 游戏包会无法启动；纯 C++ 项目不受影响。\"
+            \"需要时先构建 ShitScriptHost 目标（会触发 dotnet build）。\")
+    endif()
+")
 
 # CMake config
 include(CMakePackageConfigHelpers)

@@ -1,0 +1,154 @@
+# ShitEngine 托管侧（C#）代码风格 —— 与 C++ 侧约定逐条对齐
+#
+# 对照表见 Scripting/CONVENTIONS.md。这里只写机器可执行的规则，
+# 命名决策的**理由**写在那份文档里（本文件不该成为唯一的知识来源）。
+
+root = true
+
+[*.cs]
+
+# ── 基础排版 ────────────────────────────────────────────
+# 缩进用 4 空格：C++ 侧 Engine/ 目录是 Tab、Editor/ 是 4 空格，
+# 而 C# 生态（含 .NET 官方、Godot、Unity）统一 4 空格 —— 跟随 C# 生态。
+indent_style = space
+indent_size = 4
+tab_width = 4
+
+# 花括号独立成行（Allman）——与 C++ 侧完全一致，是两者的共同交集
+csharp_new_line_before_open_brace = all
+csharp_new_line_before_else = true
+csharp_new_line_before_catch = true
+csharp_new_line_before_finally = true
+csharp_new_line_before_members_in_object_initializers = true
+csharp_new_line_before_members_in_anonymous_types = true
+csharp_new_line_between_query_expression_clauses = true
+
+# 单行语句的花括号：**不强制**。
+# C++ 侧实际写法如此（Engine/ 里到处是 `if (!b) return;` / `if (!obj) return false;`），
+# 托管侧跟随同一取舍：早退守卫写成一行反而比 3 行大括号更好读。
+# 多行语句体仍然必须带大括号（编译器/格式化器天然如此）。
+csharp_prefer_braces = false:silent
+
+# 逗号/运算符空格
+csharp_space_after_cast = false
+csharp_space_after_keywords_in_control_flow_statements = true
+csharp_space_between_method_declaration_parameter_list_parentheses = false
+csharp_space_between_method_call_parameter_list_parentheses = false
+csharp_space_between_parentheses = false
+csharp_space_before_colon_in_inheritance_clause = true
+csharp_space_after_colon_in_inheritance_clause = true
+
+# ── using 顺序 ──────────────────────────────────────────
+# System 在最前，其余按字母序 —— 与 C++ 侧「标准库 → 引擎 → 本工程」的分组同构
+dotnet_sort_system_directives_first = true
+dotnet_separate_import_directive_groups = false
+csharp_using_directive_placement = outside_namespace:warning
+
+# ── this. ───────────────────────────────────────────────
+# 不用 this.（C++ 侧同样不写 this->），仅在必须消歧时例外
+dotnet_style_qualification_for_field = false:suggestion
+dotnet_style_qualification_for_property = false:suggestion
+dotnet_style_qualification_for_method = false:suggestion
+dotnet_style_qualification_for_event = false:suggestion
+
+# ── 访问修饰符一律显式写出 ──────────────────────────────
+# C++ 侧靠访问区段（public:/private:），C# 每个成员各写一次 —— 显式写更不易漏。
+# 接口成员例外：C# 惯例是省略（public 隐含），显式写反而与生态不一致。
+dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning
+
+# ── 语言特性偏好 ────────────────────────────────────────
+csharp_prefer_simple_using_statement = true:suggestion
+csharp_style_var_for_built_in_types = false:suggestion
+csharp_style_var_when_type_is_apparent = false:suggestion
+csharp_style_var_elsewhere = false:suggestion
+csharp_style_expression_bodied_methods = when_on_single_line:suggestion
+csharp_style_expression_bodied_properties = when_on_single_line:suggestion
+csharp_style_expression_bodied_accessors = when_on_single_line:suggestion
+csharp_style_expression_bodied_constructors = false:suggestion
+csharp_style_prefer_pattern_matching = true:suggestion
+csharp_style_prefer_not_pattern = true:suggestion
+csharp_style_namespace_declarations = block_scoped:warning
+
+# ── 只读 ────────────────────────────────────────────────
+# 能 readonly 就 readonly：C++ 侧用 const 表达同一意图
+dotnet_style_readonly_field = true:warning
+dotnet_style_prefer_readonly_struct = true:suggestion
+
+# ── 空值检查 ────────────────────────────────────────────
+dotnet_style_coalesce_expression = true:suggestion
+dotnet_style_null_propagation = true:suggestion
+dotnet_style_prefer_is_null_check_over_reference_equality_method = true:warning
+
+# ── 其他 ────────────────────────────────────────────────
+dotnet_style_object_initializer = true:suggestion
+dotnet_style_collection_initializer = true:suggestion
+dotnet_style_prefer_auto_properties = true:suggestion
+
+# ── 命名规则（与 C++ 侧对照见 CONVENTIONS.md）────────────
+# 公开成员 PascalCase（C# 无人用 camelCase 公开方法，属性更是只能 PascalCase）
+dotnet_naming_rule.public_members_pascal.severity = warning
+dotnet_naming_rule.public_members_pascal.symbols = public_members
+dotnet_naming_rule.public_members_pascal.style = pascal_style
+
+dotnet_naming_symbols.public_members.applicable_kinds = property, method, event, field
+dotnet_naming_symbols.public_members.applicable_accessibilities = public, protected, protected_internal
+
+dotnet_naming_style.pascal_style.capitalization = pascal_case
+
+# 私有实例字段 _camelCase（C++ 侧是 m_camelCase，见文档里的理由）
+dotnet_naming_rule.private_fields_underscore.severity = warning
+dotnet_naming_rule.private_fields_underscore.symbols = private_fields
+dotnet_naming_rule.private_fields_underscore.style = underscore_camel_style
+
+dotnet_naming_symbols.private_fields.applicable_kinds = field
+dotnet_naming_symbols.private_fields.applicable_accessibilities = private
+
+dotnet_naming_style.underscore_camel_style.capitalization = camel_case
+dotnet_naming_style.underscore_camel_style.required_prefix = _
+
+# 静态只读字段同样 _camelCase（不用 s_ 前缀：s_ 是 Win32/Google C++ 传统，
+# 在 C# 里没有共识，而 C++ 侧这个项目也没用 s_）
+dotnet_naming_rule.private_static_fields.severity = warning
+dotnet_naming_rule.private_static_fields.symbols = private_static_fields
+dotnet_naming_rule.private_static_fields.style = underscore_camel_style
+
+dotnet_naming_symbols.private_static_fields.applicable_kinds = field
+dotnet_naming_symbols.private_static_fields.applicable_accessibilities = private
+dotnet_naming_symbols.private_static_fields.required_modifiers = static
+
+# 常量 PascalCase（C++ 侧 kDefaultStep，见文档）
+dotnet_naming_rule.constants_pascal.severity = warning
+dotnet_naming_rule.constants_pascal.symbols = constants
+dotnet_naming_rule.constants_pascal.style = pascal_style
+
+dotnet_naming_symbols.constants.applicable_kinds = field
+dotnet_naming_symbols.constants.required_modifiers = const
+
+# 接口 I 前缀
+dotnet_naming_rule.interfaces_pascal_i.severity = warning
+dotnet_naming_rule.interfaces_pascal_i.symbols = interfaces
+dotnet_naming_rule.interfaces_pascal_i.style = interface_style
+
+dotnet_naming_symbols.interfaces.applicable_kinds = interface
+dotnet_naming_style.interface_style.capitalization = pascal_case
+dotnet_naming_style.interface_style.required_prefix = I
+
+# 类型参数 T 前缀
+dotnet_naming_rule.type_parameters_t.severity = warning
+dotnet_naming_rule.type_parameters_t.symbols = type_parameters
+dotnet_naming_rule.type_parameters_t.style = type_parameter_style
+
+dotnet_naming_symbols.type_parameters.applicable_kinds = type_parameter
+dotnet_naming_style.type_parameter_style.capitalization = pascal_case
+dotnet_naming_style.type_parameter_style.required_prefix = T
+
+# ── API 设计的硬规则（防止托管侧抄错 C++ 的坏习惯）─────────
+# 公开可变字段只允许出现在纯数学值类型里（Vector2/Color/Rect），
+# 其余一律属性 —— 用 CA1051 兜住这一条。
+dotnet_diagnostic.CA1051.severity = warning
+
+# 不要吞异常：托管回调会把异常转成日志，不是 catch {} 忽略
+dotnet_diagnostic.CA1031.severity = warning
+
+# 结构体应实现 IEquatable<T>
+dotnet_diagnostic.CA1815.severity = warning

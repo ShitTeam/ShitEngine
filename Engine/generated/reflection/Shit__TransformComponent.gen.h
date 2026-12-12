@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_TransformComponent() {
-    Shit::ReflectType("TransformComponent", sizeof(TransformComponent))
+    Shit::ReflectType("TransformComponent", sizeof(TransformComponent), "Shit::TransformComponent")
         .Base("Component")
         .Field("m_position",
             &Shit::TransformComponent::m_position, "Vector2")

@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UITextInput() {
-    Shit::ReflectType("UITextInput", sizeof(UITextInput))
+    Shit::ReflectType("UITextInput", sizeof(UITextInput), "Shit::UITextInput")
         .Base("UIRendererComponent")
         .Field("m_text",
             &Shit::UITextInput::m_text, "std::string")
@@ -15,7 +15,7 @@ inline bool Register_UITextInput() {
         .Meta(Shit::FieldMeta{.displayName = "Placeholder", .tooltip = "占位符文字"})
         .Field("m_fontPath",
             &Shit::UITextInput::m_fontPath, "std::string")
-        .Meta(Shit::FieldMeta{.displayName = "Font Path", .tooltip = "字体文件路径"})
+        .Meta(Shit::FieldMeta{.displayName = "Font Path", .tooltip = "字体文件路径", .assetType = AssetType::Font})
         .Field("m_fontSize",
             &Shit::UITextInput::m_fontSize, "float")
         .Meta(Shit::FieldMeta{.displayName = "Font Size", .tooltip = "字号", .range = {1, 300}})

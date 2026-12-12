@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UIRenderSystem() {
-    Shit::ReflectType("UIRenderSystem", sizeof(UIRenderSystem))
+    Shit::ReflectType("UIRenderSystem", sizeof(UIRenderSystem), "Shit::UIRenderSystem")
         .Base("System")
         .Factory<UIRenderSystem>()
         .Register<UIRenderSystem>();

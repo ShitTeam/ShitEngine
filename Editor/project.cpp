@@ -78,6 +78,12 @@ bool Project::open(const QString &rootDir)
 bool Project::create(const QString &rootDir, const QString &name,
                      const QString &sdkDir, bool withScripts)
 {
+    return create(rootDir, name, sdkDir, withScripts, ScriptLanguage::Cpp);
+}
+
+bool Project::create(const QString &rootDir, const QString &name,
+                     const QString &sdkDir, bool withScripts, ScriptLanguage language)
+{
     m_valid = false;
     m_rootDir = QDir(rootDir).absolutePath();
     const QString projectName = name.trimmed();
@@ -96,8 +102,11 @@ bool Project::create(const QString &rootDir, const QString &name,
     };
     QStringList withScriptDirs = dirs;
     if (withScripts) {
-        withScriptDirs << m_rootDir + "/Scripts/src"
-                       << m_rootDir + "/Scripts/generated/reflection";
+        // C++ 需要 src/ 与 generated/reflection/（反射扫描输出）；
+        // C# 只需要一个扁平目录（.csproj 默认把 *.cs 都收进来）。
+        withScriptDirs << m_rootDir + "/Scripts/src";
+        if (language == ScriptLanguage::Cpp)
+            withScriptDirs << m_rootDir + "/Scripts/generated/reflection";
     }
     if (!ensureDirs(withScripts ? withScriptDirs : dirs)) {
         setError(QStringLiteral("无法创建项目目录: %1").arg(m_rootDir));
@@ -114,13 +123,26 @@ bool Project::create(const QString &rootDir, const QString &name,
     doc["inputMappings"]["actions"]["Sprint"] = { "Left Shift" };
     doc["inputMappings"]["axes"]["Horizontal"] = { { "negative", { "A" } }, { "positive", { "D" } } };
     doc["inputMappings"]["axes"]["Vertical"] = { { "negative", { "S" } }, { "positive", { "W" } } };
+
+    // 脚本语言显式落盘（老项目没有这个字段 → 加载时按磁盘推断为 Cpp）
+    if (withScripts)
+        doc["scriptLanguage"] = scriptLanguageId(language).toStdString();
+
     if (withScripts) {
         const std::string dllName = scriptTargetName(projectName).toStdString();
-        doc["plugins"] = nlohmann::json::array();
-        doc["plugins"].push_back({
-            { "name", (projectName + "Scripts").toStdString() },
-            { "path", "bin/" + dllName + ".dll" },
-        });
+        if (language == ScriptLanguage::Cpp) {
+            // C++ 插件走 PluginManager：写进 plugins 数组
+            doc["plugins"] = nlohmann::json::array();
+            doc["plugins"].push_back({
+                { "name", (projectName + "Scripts").toStdString() },
+                { "path", "bin/" + dllName + ".dll" },
+            });
+        } else {
+            // C# 程序集**不进 plugins**：那是 C++ 插件的加载列表
+            //（PluginManager 会按导出函数检查每个 DLL），托管程序集由
+            // ShitScriptHost 按 scriptAssembly 字段加载。
+            doc["scriptAssembly"] = "bin/" + dllName + ".dll";
+        }
     }
     m_config = std::move(doc);
     if (!writeConfigFile()) {
@@ -129,44 +151,91 @@ bool Project::create(const QString &rootDir, const QString &name,
     }
 
     // ── .gitignore ──
+    // C# 项目还要忽略 obj/（dotnet 的中间产物）与 NuGet 缓存
     writeFile(m_rootDir + "/.gitignore",
-              QStringLiteral("build/\nbin/\n.shitengine/\n"));
+              language == ScriptLanguage::CSharp && withScripts
+                  ? QStringLiteral("build/\nbin/\nobj/\n.shitengine/\n*.user\n")
+                  : QStringLiteral("build/\nbin/\n.shitengine/\n"));
 
-    // ── C++ 脚本工程（模板渲染，资源见 Editor/templates/）──
+    // ── 脚本工程（模板渲染，资源见 Editor/templates/）──
     if (withScripts) {
-        const QString dllName = scriptTargetName(projectName);
-        const QString sdk = sdkDir.trimmed();
-
-        // 根 CMakeLists.txt：仅 IDE 便利——CLion / Visual Studio 打开项目根目录
-        // 即得到完整 CMake 工程（编译入口仍是 Scripts/，现有构建流程不受影响）
-        const QString rootCmake = renderTemplate(
-            QStringLiteral("cmake_minimum_required(VERSION 3.16)\n"
-                           "project(\"{{PROJECT_NAME}}\" LANGUAGES CXX)\n\n"
-                           "add_subdirectory(Scripts)\n"),
-            { { "PROJECT_NAME", projectName } });
-
-        const QString cmake = renderTemplate(
-            readText(QStringLiteral(":/templates/scripts/CMakeLists.txt.in")),
-            { { "PROJECT_NAME", projectName },
-              { "SCRIPT_DLL_NAME", dllName },
-              { "SDK_DIR", sdk } });
-        const QString exportSrc = renderTemplate(
-            readText(QStringLiteral(":/templates/scripts/plugin_export.cpp.in")),
-            { { "PLUGIN_NAME", projectName },
-              { "PLUGIN_VERSION", "0.1.0" } });
-        const QString behaviors = readText(QStringLiteral(":/templates/scripts/Behaviors.h.in"));
-
-        const QString srcDir = m_rootDir + "/Scripts/src";
-        if (!writeFile(m_rootDir + "/CMakeLists.txt", rootCmake)
-            || !writeFile(m_rootDir + "/Scripts/CMakeLists.txt", cmake)
-            || !writeFile(srcDir + "/plugin_export.cpp", exportSrc)
-            || !writeFile(srcDir + "/Behaviors.h", behaviors)) {
-            setError(QStringLiteral("无法生成脚本工程模板文件"));
-            return false;
+        if (language == ScriptLanguage::CSharp) {
+            if (!createCSharpScriptProject(projectName))
+                return false;
+        } else {
+            if (!createCppScriptProject(projectName, sdkDir))
+                return false;
         }
     }
 
     m_valid = true;
+    return true;
+}
+
+bool Project::createCppScriptProject(const QString &projectName, const QString &sdkDir)
+{
+    const QString dllName = scriptTargetName(projectName);
+    const QString sdk = sdkDir.trimmed();
+
+    // 根 CMakeLists.txt：仅 IDE 便利——CLion / Visual Studio 打开项目根目录
+    // 即得到完整 CMake 工程（编译入口仍是 Scripts/，现有构建流程不受影响）
+    const QString rootCmake = renderTemplate(
+        QStringLiteral("cmake_minimum_required(VERSION 3.16)\n"
+                       "project(\"{{PROJECT_NAME}}\" LANGUAGES CXX)\n\n"
+                       "add_subdirectory(Scripts)\n"),
+        { { "PROJECT_NAME", projectName } });
+
+    const QString cmake = renderTemplate(
+        readText(QStringLiteral(":/templates/scripts/CMakeLists.txt.in")),
+        { { "PROJECT_NAME", projectName },
+          { "SCRIPT_DLL_NAME", dllName },
+          { "SDK_DIR", sdk } });
+    const QString exportSrc = renderTemplate(
+        readText(QStringLiteral(":/templates/scripts/plugin_export.cpp.in")),
+        { { "PLUGIN_NAME", projectName },
+          { "PLUGIN_VERSION", "0.1.0" } });
+    const QString behaviors = readText(QStringLiteral(":/templates/scripts/Behaviors.h.in"));
+
+    const QString srcDir = m_rootDir + "/Scripts/src";
+    if (!writeFile(m_rootDir + "/CMakeLists.txt", rootCmake)
+        || !writeFile(m_rootDir + "/Scripts/CMakeLists.txt", cmake)
+        || !writeFile(srcDir + "/plugin_export.cpp", exportSrc)
+        || !writeFile(srcDir + "/Behaviors.h", behaviors)) {
+        setError(QStringLiteral("无法生成脚本工程模板文件"));
+        return false;
+    }
+    return true;
+}
+
+bool Project::createCSharpScriptProject(const QString &projectName)
+{
+    const QString dllName = scriptTargetName(projectName);
+    const QString sdk = sdkDir().trimmed();
+
+    // 托管 SDK 程序集目录（脚本工程要引用它编译）。
+    //
+    // 约定：SDK 安装目录下的 `lib/dotnet/`（与 Engine/CMakeLists.txt 的
+    // install 段一致）。找不到时**不阻断项目创建** —— 用户可能先建项目、
+    // 后装 SDK。模板里留成相对属性，构建时由 ScriptBuilder 传实际路径。
+    const QString scriptingDir = sdk.isEmpty() ? QString()
+                                               : sdk + "/lib/dotnet";
+
+    const QString csproj = renderTemplate(
+        readText(QStringLiteral(":/templates/scripts/ShitScripts.csproj.in")),
+        { { "PROJECT_NAME", projectName },
+          { "SCRIPT_DLL_NAME", dllName },
+          { "SCRIPTING_DIR", scriptingDir } });
+
+    // 起始示例脚本 —— 让"新建项目 → Ctrl+B → 挂组件"这条链开箱可跑，
+    // 而不是让用户面对一个空工程猜怎么写第一个类。
+    const QString sample = readText(QStringLiteral(":/templates/scripts/Player.cs.in"));
+
+    const QString srcDir = m_rootDir + "/Scripts/src";
+    if (!writeFile(scriptsDir() + "/" + dllName + ".csproj", csproj)
+        || !writeFile(srcDir + "/Player.cs", sample)) {
+        setError(QStringLiteral("无法生成 C# 脚本工程模板文件"));
+        return false;
+    }
     return true;
 }
 
@@ -185,6 +254,79 @@ QString Project::scriptsDir() const { return m_rootDir + "/Scripts"; }
 QString Project::buildDir() const { return m_rootDir + "/build/editor-scripts"; }   // 避开 VSCode 根工程 build/Scripts 输出（Windows 大小写不敏感会撞目录）
 QString Project::buildOutDir() const { return m_rootDir + "/build/out"; }
 QString Project::binDir() const { return m_rootDir + "/bin"; }
+
+// ── 脚本语言（P35 / Phase 3.4）────────────────────────────
+
+QString Project::scriptLanguageId(ScriptLanguage language)
+{
+    switch (language) {
+        case ScriptLanguage::CSharp: return QStringLiteral("csharp");
+        case ScriptLanguage::Cpp:
+        default:                     return QStringLiteral("cpp");
+    }
+}
+
+Project::ScriptLanguage Project::scriptLanguageFromId(const QString &id)
+{
+    const QString v = id.trimmed().toLower();
+    if (v == QLatin1String("csharp") || v == QLatin1String("cs") || v == QLatin1String("c#"))
+        return ScriptLanguage::CSharp;
+    // 默认 Cpp：老项目（config.json 没有这个字段）必须继续走原来的 CMake 路径。
+    // 默认成 CSharp 会让所有已有项目下次构建时突然改用 dotnet。
+    return ScriptLanguage::Cpp;
+}
+
+Project::ScriptLanguage Project::scriptLanguage() const
+{
+    if (m_config) {
+        const auto it = m_config->find("scriptLanguage");
+        if (it != m_config->end() && it->is_string()) {
+            return scriptLanguageFromId(QString::fromStdString(it->get<std::string>()));
+        }
+    }
+
+    // config.json 里没有该字段：按磁盘现状推断（老项目兼容）。
+    //
+    // 判据优先级：.csproj 存在 → C#；CMakeLists.txt 存在 → C++。
+    // 两者都存在是**异常**（有人手动混了），此时按 C++ 处理 —— 因为那是
+    // 历史路径，且旧行为"能用"比"猜对意图"更重要。
+    const QDir scripts(scriptsDir());
+    if (!scripts.exists()) return ScriptLanguage::Cpp;
+    const QStringList csproj =
+        scripts.entryList({ QStringLiteral("*.csproj") }, QDir::Files);
+    if (!csproj.isEmpty() && !QFileInfo::exists(scriptsDir() + "/CMakeLists.txt"))
+        return ScriptLanguage::CSharp;
+
+    return ScriptLanguage::Cpp;
+}
+
+void Project::setScriptLanguage(ScriptLanguage language)
+{
+    if (!m_config) return;
+    (*m_config)["scriptLanguage"] = scriptLanguageId(language).toStdString();
+}
+
+QString Project::scriptProjectFile() const
+{
+    if (scriptLanguage() == ScriptLanguage::CSharp) {
+        // 与 create() 里的模板落盘位置一致
+        return scriptsDir() + "/" + scriptTargetName(name()) + ".csproj";
+    }
+    return scriptsDir() + "/CMakeLists.txt";
+}
+
+QString Project::scriptAssemblyPath() const
+{
+    // 判定用**磁盘实际有什么**，不用 scriptLanguage() 的声明 ——
+    // 用户可能手动加了/删了工程文件，而"声明 C# 但磁盘上只有 CMakeLists"时
+    // 按声明解析会指向一个永远不存在的 bin/*.dll。
+    const QString csproj = scriptsDir() + "/" + scriptTargetName(name()) + ".csproj";
+    if (QFileInfo::exists(csproj))
+        return QDir::cleanPath(binDir() + "/" + scriptTargetName(name()) + ".dll");
+
+    // C++ 插件：路径来自 config.plugins[0].path
+    return pluginDllPath();
+}
 
 // ── 配置 ────────────────────────────────────────────────
 
@@ -303,7 +445,16 @@ QString Project::scriptTargetName(const QString &projectName)
 
 bool Project::hasScripts() const
 {
-    return QFileInfo::exists(m_rootDir + "/Scripts/CMakeLists.txt");
+    // 两种脚本工程都算「有脚本」：
+    //   C++ = Scripts/CMakeLists.txt
+    //   C#  = Scripts/<Name>Scripts.csproj
+    //
+    // 按**实际存在**判断而不是按 scriptLanguage()：用户可能手动加了工程文件，
+    // 也可能删了。这里回答的是"有没有东西可构建"，不是"声明的是什么语言"。
+    if (QFileInfo::exists(m_rootDir + "/Scripts/CMakeLists.txt")) return true;
+    const QDir scripts(scriptsDir());
+    if (!scripts.exists()) return false;
+    return !scripts.entryList({ QStringLiteral("*.csproj") }, QDir::Files).isEmpty();
 }
 
 // ── 内部 ────────────────────────────────────────────────

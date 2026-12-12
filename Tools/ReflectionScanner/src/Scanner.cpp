@@ -76,13 +76,12 @@ CXChildVisitResult Scanner::findReflectedTypes(CXCursor cursor, CXCursor,
                 BaseCtx bctx;
                 clang_visitChildren(cursor, findBase, &bctx);
                 type.baseName = bctx.name;
-                // 剥离基类名的命名空间前缀（如 "Shit::Component" → "Component"），
-                // 使 TypeRegistry::Get(baseName) 能匹配，支持跨命名空间继承
-                if (!type.baseName.empty()) {
-                    auto pos = type.baseName.rfind("::");
-                    if (pos != std::string::npos)
-                        type.baseName = type.baseName.substr(pos + 2);
-                }
+                // Phase 1.1：**保留**基类的命名空间限定名（如 "Shit::Component"），
+                // 不再剥离前缀。TypeRegistry::Get 先查限定名索引、再回退裸名索引，
+                // 因此：
+                //   - "Shit::Component"      → 命中限定名（精确，跨命名空间同名不串线）
+                //   - "Component"（同命名空间）→ 命中裸名兜底（libClang 有时给非限定名）
+                // 旧行为是主动剥离前缀，导致两个命名空间下同名基类只能解析到"先注册的那个"。
 
                 // 检测 SHIT_REFLECT(Type) → friend bool Register_Type() 是否存在。
                 // 存在则用成员指针取 offset（ABI 安全），否则回退到 libclang 数值 offset。
@@ -258,18 +257,24 @@ CXChildVisitResult Scanner::collectFields(CXCursor cursor, CXCursor,
     // 仅结构体语法（如 displayName/tooltip）进 metaInits，简单标记不进（见辅助函数注释）
     field.metaInits = collectStructuredMeta(actx.annotations);
 
-    // ── 不可序列化模板字段跳过 ──
-    // 除 ComponentRef<T> 外的模板字段（std::vector<...> 等容器）在反射体系中
-    // 不可序列化，BlackList 模式会无条件收录 → 在此统一跳过。
-    // 注意：libclang 对解析失败的模板类型会把拼写**直接退化为 "int"** 且 size
-    // 也报 4（无法与真 int 区分），该路退化由运行时兜底防御（Prefab/检查器
-    // 校验 field.size == sizeof(int) 才按 int 处理；vector 实际 24 字节被跳过）。
+    // ── 模板字段过滤 ──
+    // 除 `ComponentRef<T>` 与 `std::vector<T>` 外的模板字段一律跳过：
+    // 反射体系不支持它们的序列化，而 BlackList 模式会无条件收录。
+    //
+    // Phase 1.6：`std::vector<T>` 现在是**支持**的（`FieldKind::Container`），
+    // 因此必须放行。注意判断依据是 libclang 拼出的类型拼写——它不一定完美
+    //（见下方关于退化的说明），但这里只决定"收不收进字段表"，真正的语义由
+    // 运行时 `FieldKindOf<std::vector<T>>()` 在编译期推导，不依赖这个字符串。
     {
         std::string norm = field.typeName;
         for (size_t p; (p = norm.find("Shit::")) != std::string::npos; ) {
             norm.erase(p, 6);
         }
-        if (norm.find('<') != std::string::npos && norm.rfind("ComponentRef<", 0) != 0) {
+        const bool isTemplate = norm.find('<') != std::string::npos;
+        const bool isComponentRef = norm.rfind("ComponentRef<", 0) == 0;
+        const bool isStdVector = norm.rfind("std::vector<", 0) == 0
+                              || norm.rfind("vector<", 0) == 0;
+        if (isTemplate && !isComponentRef && !isStdVector) {
             return CXChildVisit_Continue;
         }
     }
@@ -436,7 +441,8 @@ CXChildVisitResult Scanner::findFriendRegister(CXCursor cursor, CXCursor,
 // ── Scanner 实现 ────────────────────────────────────
 Scanner::Scanner(const std::vector<std::string>& includePaths,
                  const std::vector<std::string>& systemIncludePaths,
-                 const std::string& resourceDir)
+                 const std::string& resourceDir,
+                 const std::string& targetTriple)
     : m_index(clang_createIndex(0, 0))
 {
     for (const auto& p : includePaths) {
@@ -446,12 +452,18 @@ Scanner::Scanner(const std::vector<std::string>& includePaths,
         m_includeArgs.push_back("-isystem");
         m_includeArgs.push_back(p);
     }
-    // libclang 默认 target 可能是 windows-msvc（系统装了 VS Build Tools 时），但项目用
-    // MinGW g++ 编译，系统 include 路径也是 MinGW 的。用 MSVC 模式解析 MinGW 头会失败
-    //（__MINGW_EXTENSION / __declspec / VARARGS 等语义不兼容）。显式指定 MinGW target，
-    // 让 libclang 定义 __MINGW32__ / __GNUC__ 等内置宏并启用 MinGW 兼容语义。
-    m_includeArgs.push_back("-target");
-    m_includeArgs.push_back("x86_64-w64-mingw32");
+    // libclang 默认 target 与「检测出的系统 include 路径」可能不匹配（Windows+MinGW：
+    // libclang 默认 target 是 windows-msvc，而系统头是 MinGW 的——MSVC 模式解析 MinGW
+    // 头会失败：__MINGW_EXTENSION / __declspec / VARARGS 等语义不兼容）。
+    // targetTriple 非空时显式指定（CMake 按宿主编译器派生，见 ReflectionScanSetup.cmake）；
+    // 为空 = 用 libclang 默认——Linux/macOS 上默认 target 与本机系统头匹配，
+    // 跨平台硬编码 mingw 反而制造不匹配：libstdc++ 头在 mingw target 下条件编译
+    // 结构错乱，语义父链被幽灵 std 命名空间污染（类型被解析成 std::Shit::X，
+    // 聚合头生成 std__ 前缀文件名，跨平台生成 diff 不干净、CI 一致性校验误报）
+    if (!targetTriple.empty()) {
+        m_includeArgs.push_back("-target");
+        m_includeArgs.push_back(targetTriple);
+    }
     // MinGW 系统头通过 _CRTIMP 等宏使用 __declspec(dllimport)，需显式启用
     m_includeArgs.push_back("-fdeclspec");
     // clang_parseTranslationUnit2 解析 .h 时默认按 C 语言，-std=c++20 会冲突

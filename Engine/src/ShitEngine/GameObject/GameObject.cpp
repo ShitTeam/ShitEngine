@@ -4,11 +4,28 @@
 #include "ShitEngine/Core/Log.h"
 
 #include <algorithm>
+#include <atomic>
 
 namespace Shit {
-	GameObject::GameObject(const std::string& name) : m_name(name)
+
+	namespace {
+		/// 对象持久 ID 分配器（进程级，单调递增）。
+		///
+		/// 用 `std::atomic` 而不是裸 uint64：对象并非只在主线程构造这条假设
+		/// 值得花钱（一个 atomic 递增的代价可以忽略），而一旦哪天有第二线程
+		/// 创建对象（加载线程、编辑器后台），裸计数器就会发出重复 ID → 两个
+		/// 不同对象共用同一跨语言句柄 → 静默串身份。这里只防"重复 ID"，
+		/// 不承诺对象模型本身线程安全（那仍然禁止，见 ShitApi.h 的线程模型）。
+		std::atomic<uint64_t> g_nextGameObjectUuid{ 1 };
+	} // namespace
+
+	uint64_t GenerateGameObjectUuid() {
+		return g_nextGameObjectUuid.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	GameObject::GameObject(const std::string& name) : m_name(name), m_uuid(GenerateGameObjectUuid())
 	{
-		ST_CORE_TRACE("游戏物体: {} 被创建!", m_name);
+		ST_CORE_TRACE("游戏物体: {} 被创建!（id={}）", m_name, m_uuid);
 	}
 
 	void GameObject::destroy() {
@@ -24,17 +41,22 @@ namespace Shit {
 
 	Component* GameObject::addComponentInstance(Component* component) {
 		if (!component) return nullptr;
-		auto type_index = std::type_index(typeid(*component));
+
+		// Phase 3.2: 类型身份走 `ComponentTypeIdOf()`，**不再用 `typeid(*component)`**。
+		// 托管脚本组件是一个 C++ 类服务 N 个托管类型，RTTI 只会给出
+		// "ManagedComponent"，所有脚本会塌进同一个组件桶。见 Component.h 的说明。
+		const uint32_t typeId = ComponentTypeIdOf(component);
 
 		// 已存在同类型：丢弃传入实例，返回已有的
-		if (auto it = m_components.find(type_index); it != m_components.end()) {
-			ST_CORE_WARN("GameObject : {} 已存在组件 {}，丢弃传入实例", m_name, typeid(*component).name());
+		if (auto it = m_components.find(typeId); it != m_components.end()) {
+			ST_CORE_WARN("GameObject : {} 已存在同类型组件（typeId={}），丢弃传入实例", m_name, typeId);
 			delete component;
 			return it->second.get();
 		}
 
 		component->setOwner(this);
-		m_components[type_index] = std::unique_ptr<Component>(component);
+		component->setTypeId(typeId);
+		m_components[typeId] = std::unique_ptr<Component>(component);
 		if (m_scene) m_scene->bumpGeneration();   // 组件结构变更：通知场景代数递增
 
 		// 捕获回调可能用到的数据：回调内可能销毁 owner（this），之后不能再触碰 this
@@ -48,7 +70,7 @@ namespace Shit {
 		// onCreate 回调可能 removeComponent 移除本组件（owner 未销毁时 lifetime 检查不生效），
 		// 先确认组件仍归属本对象，避免后续 isRegistered/onAttach 解引用已析构实例
 		{
-			auto it = m_components.find(type_index);
+			auto it = m_components.find(typeId);
 			if (it == m_components.end() || it->second.get() != component) return nullptr;
 		}
 
@@ -61,7 +83,7 @@ namespace Shit {
 		// P20: 组件 UUID 入场景索引（引用字段寻址；幂等）
 		// 防御：onCreate/onAttach 回调可能已移除本组件（实例已析构），确认仍归属再索引
 		if (scene) {
-			auto it = m_components.find(type_index);
+			auto it = m_components.find(typeId);
 			if (it != m_components.end() && it->second.get() == component) {
 				scene->indexComponentUuid(component);
 			}

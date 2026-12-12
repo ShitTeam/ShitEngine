@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UICanvas() {
-    Shit::ReflectType("UICanvas", sizeof(UICanvas))
+    Shit::ReflectType("UICanvas", sizeof(UICanvas), "Shit::UICanvas")
         .Base("Component")
         .Field("m_sortOrder",
             &Shit::UICanvas::m_sortOrder, "int")

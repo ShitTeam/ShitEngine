@@ -25,11 +25,17 @@
 #include "ShitEngine/Event/EventBus.h"
 #include "ShitEngine/Core/TextInputGate.h"
 #include "ShitEngine/Reflection/TypeRegistry.h"
+#include "ShitEngine/Reflection/EngineTypes.h"
 
 // 自动生成的反射注册代码（由 ReflectionScanner 生成）
 #include "reflection/ReflectionRegisterAll.h"
 
 namespace Shit {
+	// 公开入口：把生成代码的可见性收敛在引擎内（见 EngineTypes.h 说明）
+	void RegisterEngineReflectedTypes() {
+		RegisterAllReflectedTypes();
+	}
+
 	Game::Game() = default;
 	Game::~Game() = default;
 
@@ -47,7 +53,7 @@ namespace Shit {
 		TypeRegistry::InitBuiltinTypes();
 
 	// 注册所有 SHIT_REFLECT 标记的引擎类型（由 ReflectionScanner 生成）
-		RegisterAllReflectedTypes();
+		RegisterEngineReflectedTypes();
 
 		// 初始SDL3
 		if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
