@@ -16,6 +16,20 @@ namespace Shit {
 	class Scene; // 前向声明
 	template <typename T> class WeakComponentRef;  // 前向声明（组件弱引用，见文件末尾定义）
 
+	/// @brief 分配下一个 GameObject 持久 ID（单调递增，**永不复用**，从 1 起，0 保留为"无效"）
+	///
+	/// 与 `GenerateComponentUuid()` 的分工：组件用 64 位随机 UUID（跨进程/跨存档
+	/// 也需要唯一，随机更合适）；对象用**单调计数器**，因为对象身份只在进程内
+	/// 有意义，而单调递增额外给出两个免费的好处——①永不复用（见下）②数值顺序
+	/// 就是创建顺序，枚举可以直接按它排序。
+	///
+	/// **为什么必须是"永不复用"而不是"指针当 ID"**：分配器会复用刚释放的地址。
+	/// 若用指针当跨语言句柄，一个已销毁对象的旧句柄会在新对象占用同一地址后
+	/// **静默**指向新对象——没有任何报错，行为却是错的。这是"静默串身份"的
+	/// 典型形态，本项目在 `typeId` / `Component::uuid` 上已经确立同样的原则
+	/// （见 `TypeRegistry::allocateTypeId` 的注释）。
+	SHIT_API uint64_t GenerateGameObjectUuid();
+
 	/**
 	 * @brief 游戏物体类
 	 *
@@ -49,7 +63,6 @@ namespace Shit {
 
 		GameObject* getParent() const { return m_parent; }                        ///< 获取父物体
 		const std::vector<GameObject*>& getChildren() const { return m_children; } ///< 获取子物体列表
-
 		/// @brief 添加子物体（等价于 child->setParent(this)）
 		void addChild(GameObject* child) { if (child) child->setParent(this); }
 
@@ -58,6 +71,16 @@ namespace Shit {
 		const std::string& getTag() const { return m_tag; }
 		Scene* getScene() const { return m_scene; }
 		bool isNeedDestroy() const { return m_needDestroy; }
+
+		/// @brief 对象持久 ID（单调分配、**永不复用**；构造时确定，跨对象生命周期不变）
+		///
+		/// 用途：跨语言的不透明句柄载体（`CApi/ShitApi.h` 的 `ShitGameObject`）。
+		/// 为什么不直接用 `GameObject*`：指针会被分配器复用，已销毁对象的旧指针
+		/// 会在新对象占用同一地址后静默指向新对象。详见 `GenerateGameObjectUuid`。
+		///
+		/// **不序列化**：`.scene` 里的对象身份是数组下标（`parent` 字段就用它），
+		/// 运行时 ID 每次加载都会重新分配，落盘反而是错的身份。
+		uint64_t getUuid() const { return m_uuid; }
 
 		/// 自身启用标志（isActiveInHierarchy 为含父链的最终生效状态）
 		bool isActive() const { return m_active; }
@@ -280,6 +303,8 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 		Scene* m_scene = nullptr; // 所在 Scene 指针
 		std::unordered_map<uint32_t, std::unique_ptr<Component>> m_components; // 挂载的组件（键 = 稳定 typeId）
 		bool m_needDestroy = false; // 是否需要销毁（由 Scene 负责销毁）
+
+		uint64_t m_uuid = 0; ///< 持久 ID（构造时单调分配；见 GenerateGameObjectUuid）
 
 		GameObject* m_parent = nullptr; // 父物体（裸指针，所有权归 Scene）
 		std::vector<GameObject*> m_children; // 子物体列表（裸指针，仅表达层级）

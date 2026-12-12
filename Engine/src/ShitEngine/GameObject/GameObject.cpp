@@ -4,11 +4,28 @@
 #include "ShitEngine/Core/Log.h"
 
 #include <algorithm>
+#include <atomic>
 
 namespace Shit {
-	GameObject::GameObject(const std::string& name) : m_name(name)
+
+	namespace {
+		/// 对象持久 ID 分配器（进程级，单调递增）。
+		///
+		/// 用 `std::atomic` 而不是裸 uint64：对象并非只在主线程构造这条假设
+		/// 值得花钱（一个 atomic 递增的代价可以忽略），而一旦哪天有第二线程
+		/// 创建对象（加载线程、编辑器后台），裸计数器就会发出重复 ID → 两个
+		/// 不同对象共用同一跨语言句柄 → 静默串身份。这里只防"重复 ID"，
+		/// 不承诺对象模型本身线程安全（那仍然禁止，见 ShitApi.h 的线程模型）。
+		std::atomic<uint64_t> g_nextGameObjectUuid{ 1 };
+	} // namespace
+
+	uint64_t GenerateGameObjectUuid() {
+		return g_nextGameObjectUuid.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	GameObject::GameObject(const std::string& name) : m_name(name), m_uuid(GenerateGameObjectUuid())
 	{
-		ST_CORE_TRACE("游戏物体: {} 被创建!", m_name);
+		ST_CORE_TRACE("游戏物体: {} 被创建!（id={}）", m_name, m_uuid);
 	}
 
 	void GameObject::destroy() {

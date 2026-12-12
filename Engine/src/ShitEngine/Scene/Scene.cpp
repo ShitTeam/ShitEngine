@@ -44,6 +44,25 @@ namespace Shit {
 		return nullptr;
 	}
 
+	std::vector<GameObject*> Scene::collectGameObjects() const {
+		// 正式容器在前、延迟队列在后：句柄是单调分配的，这个顺序让结果
+		// 天然接近"创建顺序"，而 pending 里的对象一定比正式容器里的新。
+		//
+		// 刻意**不按** getUuid() 排序：那需要一次额外排序，而这里的顺序
+		// 只在"同一次创建的时间窗内"可能有偏差（pending 中后创建的对象
+		// 可能排在更早的 pending 对象之后——这恰好就是创建顺序）。
+		// 需要严格顺序的调用方（CApi 的 Scene_GetGameObjects）自己排。
+		std::vector<GameObject*> result;
+		result.reserve(m_gameObjects.size() + m_pendingAdditions.size());
+		for (const auto& go : m_gameObjects) {
+			if (go) result.push_back(go.get());
+		}
+		for (const auto& go : m_pendingAdditions) {
+			if (go) result.push_back(go.get());
+		}
+		return result;
+	}
+
 	void Scene::init() { // 场景初始化
 		if (m_isInited) return;  // 幂等：防止 SceneManager 自动 init 与手动 init 重复注册
 		m_isInited = true;

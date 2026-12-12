@@ -72,6 +72,9 @@ add_library(ShitEngine SHARED
     "src/ShitEngine/Reflection/TypeRegistry.cpp"
     "src/ShitEngine/Reflection/FieldKind.cpp"
     "src/ShitEngine/Reflection/FieldCodec.cpp"
+    # CApi（稳定 C ABI —— 阶段 2.1/2.2/2.3；C# 侧 P/Invoke 的全部内容）
+    "src/ShitEngine/CApi/ShitApi.cpp"
+    "src/ShitEngine/CApi/ShitApiHandles.cpp"
     # UI
     "src/ShitEngine/UI/UITransform.cpp"
     "src/ShitEngine/UI/UIRendererComponent.cpp"

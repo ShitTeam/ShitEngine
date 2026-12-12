@@ -384,33 +384,74 @@ typedef struct ShitApiTable {
 
 ### Phase 2 · 稳定 C ABI（2–3 周）— C# 基石 ③
 
-| # | 动作 |
-|---|------|
-| 2.1 | 新增 `Engine/include/ShitEngine/CApi/ShitApi.h`，`ShitApiTable` + 版本协商（只追加不改布局） |
-| 2.2 | 实现第一批函数：`Log / Time / Input / Scene / GameObject / Component 查询与增删 / Transform` |
-| 2.3 | 第二批：`Sprite / Audio / Resource / Physics 查询 / EventBus` |
-| 2.4 | 一个 C 编译的冒烟测试（`tests/capi_smoke.c`，`-std=c11` 编译 → 必须能过，证明头文件真的是 C） |
-| 2.5 | **回溯改造**：`PluginManager` 允许「只依赖 C ABI」的插件（可选，C++ 插件保持不变） |
+> **进度（2.1–2.4 已完成）**：`Engine/include/ShitEngine/CApi/ShitApi.h` 已交付并落地，
+> 共 85 个函数覆盖 `Log` / `Time` / `Input` / `Scene`（含系统注册）/ `GameObject` /
+> `Component` / `Transform` / `Renderer` / `SpriteRenderer` / `AudioSource` /
+> `RigidBody2D` / `Resource`。`Tests/capi_smoke.c` 由**C 编译器**（`-std=c11` /
+> MSVC `/TC /std:c11`）编译并链接进 `ShitEngineTests`，约 190 条断言，
+> MinGW Debug/Release 与 MSVC Debug 三配置全绿（146 用例 / 1627 断言）。
+> 已做**负向验证**：往头里注入一行 `namespace X {}`，C 编译单元立刻报
+> `unknown type name 'namespace'` —— 这就是「头文件真的是 C」的自动化保证。
+> 2.5（`PluginManager` 允许只依赖 C ABI 的插件）保持 ⬜：它是可选的回溯改造，
+> 而 C# 侧（Phase 3.1）根本不走 `PluginManager` 的 C++ 插件路径。
 
-**验收**：纯 C 编译的测试程序能创建对象、读 Time、设 Transform、打日志。
+| # | 动作 | 状态 |
+|---|------|------|
+| 2.1 | 新增 `Engine/include/ShitEngine/CApi/ShitApi.h`，`ShitApiTable` + 版本协商（只追加不改布局） | ✅ **完成** |
+| 2.2 | 实现第一批函数：`Log / Time / Input / Scene / GameObject / Component 查询与增删 / Transform` | ✅ **完成** |
+| 2.3 | 第二批：`Sprite / Audio / Resource / Physics 查询 / EventBus` | ✅ **完成**（`EventBus` 刻意不做，见下） |
+| 2.4 | 一个 C 编译的冒烟测试（`tests/capi_smoke.c`，`-std=c11` 编译 → 必须能过，证明头文件真的是 C） | ✅ **完成** |
+| 2.5 | **回溯改造**：`PluginManager` 允许「只依赖 C ABI」的插件（可选，C++ 插件保持不变） | ⬜ 待做（可选） |
 
-> 这批函数表就是 C# P/Invoke 的全部内容。**做完 2.1–2.3，「支持 C#」这件事已经没有架构风险了，只剩工程量。**
+**验收**：纯 C 编译的测试程序能创建对象、读 Time、设 Transform、打日志。 — ✅ 已达到
+
+**注（2.1–2.4 实际落地时的四处细化）**：
+
+1. **`EventBus` 明确不做，而不是推迟。** 本节原表把 `EventBus` 列进 2.3。跨语言
+   发布/订阅需要事件类型注册 + 载荷编解码 + 生命周期/退订语义，本质是一套**独立的
+   跨语言消息 ABI**，与引擎的 `EventBus`（`std::type_index` 键 + 模板 `Subscribe`）
+   是两套模型。现在塞一个 `Shit_EventBus_Publish(name, json)` 会造出与引擎
+   `EventBus` **并行**的第二个事件系统，然后两套长期共存——这正是 §7 第 4 条
+   「不要做的事」的形态。脚本层现在有两条等价路径且都不需要新 ABI：直接调组件
+   API 改状态，或由宿主在引擎侧 `EventBus` 回调里转发。真正的跨语言事件留到
+   Phase 4.x（与资产数据库同期，那时才需要统一的消息编解码）。
+2. **句柄必须单调、永不复用，因此 `GameObject` 新增了 `m_uuid`。** 组件本来就有
+   `Component::getUuid()`（随机 64 位，随 `.scene` 落盘），可以直接当句柄；对象
+   原来没有持久 ID，而**不能用 `GameObject*`**——分配器会复用刚释放的地址，
+   已销毁对象的旧句柄会在新对象占用同一地址后**静默**指向新对象。这是「静默串
+   身份」的典型形态，与 `typeId` 要解决的 `std::type_index` 问题是同一类。
+3. **句柄 → 指针用「现查」而不是「反向表」。** 反向表必须在对象销毁的**每一处**
+   同步擦除（本项目有 5 条销毁路径），漏一处就是可解引用的悬垂指针；现查没有需要
+   维护的状态，于是不存在「漏清理」这种 bug。代价是每次调用一次线性扫描——对象数
+   千级、调用只在跨边界处发生，可接受。顺带新增 `Scene::collectGameObjects()`，
+   让解析覆盖延迟添加队列（否则运行态刚建的对象整整一帧都判为已销毁）。
+4. **枚举接口用「填调用方缓冲区」而不是 `Count` + `At(i)`。** 后者每取一个元素都
+   要重新定位，全量枚举退化成 O(n²)——刷图游戏上千对象每帧枚举一次就是实打实的
+   卡顿。填缓冲区的形状顺便给出**快照**语义，从 API 形状上杜绝「边遍历边删」。
+   字符串类输出本身就是两趟协议（长度查询 → 填充），两者形状因此一致。
+
 
 ### Phase 3 · 托管宿主 + 最小可用 C#（3–4 周）
 
-> **进度（3.3 已完成）**：`Scripting/` 下已交付托管侧 SDK（`ShitEngine.Scripting`，`net10.0`），
+> **进度（3.3 已完成，3.1/3.2 的阻塞项已解除）**：`Scripting/` 下已交付托管侧 SDK（`ShitEngine.Scripting`，`net10.0`），
 > 含 `ScriptBehaviour` 全部生命周期钩子、`[Export]` / `[ScriptComponent]` / `[NativeComponent]`
 > 特性、`ExportScanner`（`[Export]` → 可直接填 `TypeInfo` 的描述数据）、
 > `GameObject`/`Component`/`Transform`/`ComponentRef<T>`/`Scene`/`Time`/`Input`/`Debug`
 > 托管包装、`ScriptDispatcher`（异常隔离 + 连续失败熔断），以及 109 个 xunit 用例
 > （含 `FieldKind`/`AssetType`/`KeyCode` 数值与 `Vector2`/`Color`/`Rect` 布局的跨语言契约断言）。
-> **当前无一处 P/Invoke**——跨语言边界的全部不确定性被关在 `Runtime/Backends.cs` 的四个接口里，
-> 等 2.1–2.3 的 C ABI 到位后只需实现这四个接口，上层门面与脚本 API 一行不改。
+> 托管侧代码当前仍无一处 P/Invoke——跨语言边界的全部不确定性被关在
+> `Runtime/Backends.cs` 的四个接口里。
+>
+> **Phase 2.1–2.4 已落地**，`ShitApi.h` 就是那四个接口的实现依据：`IWorldBackend`
+> 对应 `Scene_*` / `GameObject_*` / `Component_*` / `Transform_*`，`ITimeSource` 对应
+> `Time_*`，`IInputSource` 对应 `Input_*`，`ILogSink` 对应 `Log_Write`。
+> 也就是说 3.1 的工作量现在只剩「hostfxr 初始化 + 把这 85 个函数指针转成托管
+> delegate + 实现四个接口」，**上层门面与脚本 API 一行不改**。
 > 代码规范与全部命名决策理由见 `Scripting/CONVENTIONS.md`。
 
 | # | 动作 | 验收 | 状态 |
 |---|------|------|------|
-| 3.1 | `ShitScriptHost.dll`：hostfxr 初始化、程序集加载、导出 ABI v2 的 4 个函数、异常 → `ST_CORE_ERROR` 回传 | 能被现有 `PluginManager` 当插件加载 | ⬜ 待做 |
+| 3.1 | `ShitScriptHost.dll`：hostfxr 初始化、程序集加载、导出 ABI v2 的 4 个函数、异常 → `ST_CORE_ERROR` 回传 | 能被现有 `PluginManager` 当插件加载 | ⬜ 待做（**C ABI 已就绪**，只剩 hostfxr + 四接口实现） |
 | 3.2 | `ManagedComponent`（`Behavior` 子类 + `GCHandle`）+ `ScriptTypeRegistry`（托管类型 → `TypeInfo`，字段走 accessor） | `Add Component` 菜单出现 C# 类型 | ⬜ 待做（输入侧 `ExportScanner` 已就绪） |
 | 3.3 | `ShitEngine.Scripting.dll`：`ScriptBehaviour` 基类、`OnStart/OnUpdate/OnFixedUpdate/OnCollision*`、`[Export]`、`GetComponent<T>()`/`Instantiate`/`Destroy` 托管包装 | 见下 | ✅ **完成**：`Scripting/`（109 用例绿，零警告） |
 | 3.4 | 编辑器：`.csproj` 模板 + `ScriptBuilder` 分流（`detectToolchain` 加 `dotnet` 分支，`scriptbuilder.cpp:20-30`）+ `Project` 脚本类型字段 + `.cs` 资产图标 | `Ctrl+B` 编译 C# | ⬜ 待做 |

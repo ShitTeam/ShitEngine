@@ -31,7 +31,24 @@ namespace Shit {
 
 		// --- setter & getter ---
 		void setTexturePath(const std::string& texturePath); // 非内联：含纹理存在性检查
+
+		/// @brief 正在绘制的纹理路径（来自 `m_sprite`；纹理尚未加载成功时为空）
+		///
+		/// **注意与 `getConfiguredTexturePath()` 的区别**：这个返回的是"实际画出来的
+		/// 东西"，加载失败就是空。需要"用户/存档里配置的路径"时用另一个。
 		const std::string& getTexturePath() const { return m_sprite.getTexturePath(); }
+
+		/// @brief 配置的纹理路径（持久化字段 `m_texturePath`；**加载失败也保留**）
+		///
+		/// 为什么需要两个 getter（此前只有上面那个，于是存在一个静默缺陷）：
+		/// `setTexturePath()` 先写 `m_texturePath`，再尝试加载，**只有加载成功**
+		/// 才把路径写进 `m_sprite`。因此纹理缺失时 `getTexturePath()` 返回空串，
+		/// 而 `m_texturePath`（唯一入档的字段）其实有值——于是：
+		///   - 编辑器检查器里 "Texture Path" 显示为空（用户以为路径丢了）；
+		///   - 跨语言/脚本读路径拿不到已配置的值（C ABI 的 round-trip 直接失败）；
+		///   - 而文件里其实好端端地存着。
+		/// 这是"两个语义共用一个名字"的典型后果，拆成两个名字后各自诚实。
+		const std::string& getConfiguredTexturePath() const { return m_texturePath; }
 
 		void setSourceRect(const std::optional<Rect>& sourceRect) { m_sprite.setSourceRect(sourceRect); }
 		const std::optional<Rect>& getSourceRect() const { return m_sprite.getSourceRect(); }

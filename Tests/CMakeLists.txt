@@ -30,7 +30,31 @@ add_executable(ShitEngineTests
     test_fixed_step.cpp
     # ── 资源路径 ──
     test_resource_path.cpp
+    # ── C ABI（阶段 2.4）──
+    test_capi.cpp
+    capi_smoke.c
 )
+
+# capi_smoke.c 必须由 **C 编译器**编译，不能跟着 C++ 走。
+#
+# 为什么这条设置是整个 Phase 2 的验收核心：`ShitApi.h` 的唯一承诺是
+# 「纯 C 编译器能直接用」。若 capi_smoke.c 被当成 C++ 编，那么头文件里混进
+# `namespace`、`std::string`、`bool`、`enum class`、默认参数之类的东西
+# 照样能通过——测试就变成了自欺欺人。
+#
+# 注意同时显式指定 C 标准：不指定时各编译器的默认标准随版本变化，
+# 而 `_Static_assert` 需要 C11。用 if/else 而不是两次 set_source_files_properties
+# 覆盖——后者能工作，但依赖"后一次调用覆盖前一次"这个隐含语义，
+# 以后有人在中间插一行就会静默变成"给 GCC 传 /std:c11"。
+set_source_files_properties(capi_smoke.c PROPERTIES LANGUAGE C)
+if(MSVC)
+    # /TC 由 CMake 按 LANGUAGE C 自动带上；这里只需 C 标准。
+    # VS2019 16.7+ 支持 /std:c11。更早的版本不认识这个开关，
+    # 但 `_Static_assert` 在它们的默认 C 模式下也可用，故可省。
+    set_source_files_properties(capi_smoke.c PROPERTIES COMPILE_OPTIONS "/std:c11")
+else()
+    set_source_files_properties(capi_smoke.c PROPERTIES COMPILE_OPTIONS "-std=c11")
+endif()
 
 target_link_libraries(ShitEngineTests PRIVATE ShitEngine doctest::doctest)
 
