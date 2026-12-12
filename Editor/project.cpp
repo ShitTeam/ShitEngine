@@ -315,6 +315,19 @@ QString Project::scriptProjectFile() const
     return scriptsDir() + "/CMakeLists.txt";
 }
 
+QString Project::scriptAssemblyPath() const
+{
+    // 判定用**磁盘实际有什么**，不用 scriptLanguage() 的声明 ——
+    // 用户可能手动加了/删了工程文件，而"声明 C# 但磁盘上只有 CMakeLists"时
+    // 按声明解析会指向一个永远不存在的 bin/*.dll。
+    const QString csproj = scriptsDir() + "/" + scriptTargetName(name()) + ".csproj";
+    if (QFileInfo::exists(csproj))
+        return QDir::cleanPath(binDir() + "/" + scriptTargetName(name()) + ".dll");
+
+    // C++ 插件：路径来自 config.plugins[0].path
+    return pluginDllPath();
+}
+
 // ── 配置 ────────────────────────────────────────────────
 
 QString Project::name() const

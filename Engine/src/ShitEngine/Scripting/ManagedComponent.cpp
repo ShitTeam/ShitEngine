@@ -126,7 +126,38 @@ bool ManagedComponent::ensureScriptInstance() {
         return false;
     }
 
+    // ── 重放挂载前暂存的字段写入 ──────────────────────────────────────────
+    //
+    // 实例刚建好，C# 侧此刻全是 C# 里写的默认值。`.scene` 里存的值必须
+    // 现在补进去，否则"保存场景 → 重开 → 字段变回默认值"。
+    //
+    // 这一步**必须在返回前做完**，不能延到 onAttach/OnStart：
+    // `OnStart` 是用户代码，它会读这些字段。若 OnStart 先跑、字段后补，
+    // 用户看到的是默认值，逻辑按默认值走了一遍 —— 比直接丢字段更难查。
+    if (!m_pendingWrites.empty() && api->Script_WriteField) {
+        for (const auto& [fieldName, jsonText] : m_pendingWrites) {
+            if (!api->Script_WriteField(m_script, fieldName.c_str(), jsonText.c_str())) {
+                ST_CORE_WARN("[ManagedComponent] 重放字段 {} 失败（脚本类型 {}）",
+                             fieldName, typeName);
+            }
+        }
+        m_pendingWrites.clear();
+    }
+
     return true;
+}
+
+void ManagedComponent::queuePendingFieldWrite(std::string fieldName, std::string jsonValue) {
+    // 同名覆盖而不是追加：`.scene` 里同一字段不该出现两次，但热重载路径
+    // 可能重复排队（旧代码排过一次、新代码又排一次）。保留最后一次的值
+    // 语义上等价，而追加会让重放多一次无谓的写入。
+    for (auto& [name, value] : m_pendingWrites) {
+        if (name == fieldName) {
+            value = std::move(jsonValue);
+            return;
+        }
+    }
+    m_pendingWrites.emplace_back(std::move(fieldName), std::move(jsonValue));
 }
 
 // ── 钩子转发 ──────────────────────────────────────────────────────────

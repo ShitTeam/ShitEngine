@@ -401,15 +401,32 @@ bool ScriptBridge::registerManagedTypes() {
                 FieldWriteFn write = [memberName](void* obj, const FieldValue& value) -> bool {
                     auto* comp = static_cast<ManagedComponent*>(obj);
                     if (!comp) return false;
-                    const ShitScriptInstance inst = comp->getScriptInstance();
-                    const ShitScriptHostApi* api = ScriptBridge::Get().Api();
-                    if (!api || !inst || !api->Script_WriteField) return false;
 
                     // FieldValue → JSON：走 FieldCodec，于是托管字段与原生字段
                     // **共用同一份编码规则**（这是 Phase 1.4 的统一，不是新写的）。
                     json j = FieldCodec::ToJson(value);
                     if (j.is_null()) return false;
-                    const std::string text = j.dump();
+                    std::string text = j.dump();
+
+                    const ShitScriptInstance inst = comp->getScriptInstance();
+                    const ShitScriptHostApi* api = ScriptBridge::Get().Api();
+                    if (!api || !api->Script_WriteField) return false;
+
+                    // ── 实例还没建：暂存，等实例建成后重放 ────────────────────
+                    //
+                    // 这是 `.scene` 反序列化的**正常路径**，不是异常分支：
+                    // `Prefab::applyInternal` 的顺序是「建组件 → 写字段 →
+                    // 挂载」，而托管实例在挂载后才创建。所以这里如果不暂存，
+                    // 每个字段都会返回 false，Prefab 打一条 WARN，值直接丢。
+                    //
+                    // 返回 true 是**诚实的**：值确实被接收了（进队列），
+                    // 只是延后落盘。返回 false 会让调用方以为失败并打印
+                    // 「字段无法从 JSON 恢复」—— 那是误导，因为字段马上会恢复。
+                    if (!inst) {
+                        comp->queuePendingFieldWrite(memberName, std::move(text));
+                        return true;
+                    }
+
                     return api->Script_WriteField(inst, memberName.c_str(), text.c_str()) != 0;
                 };
 

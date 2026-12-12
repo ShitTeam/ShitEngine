@@ -261,6 +261,93 @@ else()
     ")
 endif()
 
+# ── 托管 SDK（ShitEngine.Scripting.dll）→ SDK lib/dotnet/ ─────────────────
+# 这是**用户 C# 脚本工程编译时引用的 API 面**（等价 UnityEngine.dll），
+# 不是引擎的运行时依赖，所以放 lib/dotnet/ 而不是 bin/ ——
+# bin/ 是"进程启动时要能 LoadLibrary 到的东西"，把编译期引用混进去
+# 会让 SDK 消费者以为它是运行时库。
+#
+# 三个消费者按同一约定解析这个目录，改路径必须三处一起改：
+#   1. `Editor/project.cpp`  的 `createCSharpScriptProject()` → 渲染模板的 {{SCRIPTING_DIR}}
+#   2. `Editor/gameexporter.cpp` 的 `scriptingSdkDir()`        → 导出时找托管程序集
+#   3. `Editor/mainwindow.cpp` 的 `onBuildScripts()`           → 传 `-p:ShitScriptingDir=`
+#
+# ── 为什么用 install(CODE) 动态收集而不是 install(FILES) ─────────────────
+# `ShitEngine.Scripting.dll` 由 `dotnet build` 产出，**不是 CMake target**：
+# 它没有构建依赖关系可挂，configure 阶段它还不存在。`install(FILES)` 会在
+# configure 时报 "file does not exist" 直接失败，把"没装 .NET SDK 的机器
+# 连 C++ 引擎都配置不了"变成现实 —— 而本项目的硬约束是引擎必须能在
+# 完全没有 .NET 的机器上编译和运行。
+#
+# 所以这里与上面 bin/*.dll 的收集方式保持一致：install 阶段 GLOB，
+# 找到就装、找不到就打印一行 STATUS 跳过（纯 C++ 项目本就不需要它）。
+install(CODE "
+    file(GLOB _STALE_DOTNET
+         \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/dotnet/*.dll\")
+    foreach(_s IN LISTS _STALE_DOTNET)
+        file(REMOVE \"\${_s}\")
+    endforeach()
+
+    # 托管程序集可能在两个位置：bin/（ShitScriptHost 的 POST_BUILD 拷进去）
+    # 或 Scripting 各工程的 bin/<cfg>/net10.0/（dotnet build 的原始输出）。
+    # 前者优先 —— 它是构建系统认可的位置。
+    set(_MANAGED_FOUND FALSE)
+    foreach(_dir \"${CMAKE_BINARY_DIR}/bin\")
+        if(EXISTS \"\${_dir}/ShitEngine.Scripting.dll\")
+            file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/dotnet\"
+                 TYPE FILE FILES \"\${_dir}/ShitEngine.Scripting.dll\")
+            set(_MANAGED_FOUND TRUE)
+            break()
+        endif()
+    endforeach()
+
+    if(NOT _MANAGED_FOUND)
+        message(STATUS
+            \"未安装托管 SDK（ShitEngine.Scripting.dll 不存在）—— \"
+            \"C# 脚本项目将无法编译；纯 C++ 项目不受影响。\"
+            \"需要时先构建 ShitScriptHost 目标（会触发 dotnet build）。\")
+    endif()
+")
+
+# ── C# 脚本宿主的托管文件 → SDK bin/ ──────────────────────────────────────
+# 原生 shim（`ShitScriptHost.dll`）boot CLR 时，按**自己所在目录**要求三个
+# 文件同时存在（见 `Scripting/src/ShitScriptHost.Native/src/ShitScriptHostNative.cpp`）：
+#
+#     ShitScriptHost.Managed.dll              ← 托管宿主程序集
+#     ShitScriptHost.Managed.runtimeconfig.json  ← hostfxr 靠它决定框架版本
+#     ShitScriptHost.Managed.deps.json          ← hostfxr 靠它解析依赖
+#
+# ── 为什么这条规则不能省 ─────────────────────────────────────────────────
+# 上面的 `bin/*.dll` 收集只抓 `.dll`，两个 `.json` 一个都抓不到。于是
+# `cmake --install` 出来的 SDK 里 `ShitScriptHost.Managed.dll` 在、两个 json 不在，
+# 导出包带上这一组后宿主动不起来，症状是**双击后进程立刻退出**（或引擎里
+# 一行「宿主未能启动」而脚本全不跑）—— 真机上就是这么复现的。
+#
+# 与 `lib/dotnet/` 那条规则同理用 install(CODE) 动态 GLOB：这些文件由
+# `dotnet build` 产出，不是 CMake target，configure 时可能还不存在。
+install(CODE "
+    set(_HOST_MANAGED
+        \"ShitScriptHost.Managed.dll\"
+        \"ShitScriptHost.Managed.runtimeconfig.json\"
+        \"ShitScriptHost.Managed.deps.json\")
+    set(_MISSING \"\")
+    foreach(_name IN LISTS _HOST_MANAGED)
+        set(_src \"${CMAKE_BINARY_DIR}/bin/\${_name}\")
+        if(EXISTS \"\${_src}\")
+            file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\"
+                 TYPE FILE FILES \"\${_src}\")
+        else()
+            list(APPEND _MISSING \"\${_name}\")
+        endif()
+    endforeach()
+    if(_MISSING)
+        message(STATUS
+            \"未安装 C# 宿主托管文件（\${_MISSING}）—— \"
+            \"导出的 C# 游戏包会无法启动；纯 C++ 项目不受影响。\"
+            \"需要时先构建 ShitScriptHost 目标（会触发 dotnet build）。\")
+    endif()
+")
+
 # CMake config
 include(CMakePackageConfigHelpers)
 configure_package_config_file(

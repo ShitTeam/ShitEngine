@@ -1687,6 +1687,19 @@ void MainWindow::enterProject(const Project &project)
         m_preview->loadProjectConfig(project.configPath());
         applyInputMappingsToEngine();   // 项目输入映射 → 引擎（播放直接用项目按键设置）
 
+        // 5.5) **C# 脚本宿主必须在场景加载之前接入**。
+        //
+        // `.scene` 里的托管组件只存类型名，反序列化时按名去 `TypeRegistry` 查
+        // 类型与工厂。宿主没加载 → 那个名字不存在 → 托管组件被静默跳过（旧实现
+        // 连一条日志都没有，症状是"脚本不跑但也不报错"，本项目反复踩过）。
+        // 位置也不能更早：`loadProjectConfig` 会清场景对象，而宿主注册的是
+        // 全局类型表，两者无冲突，但清场景时若已有托管组件在跑，析构需要宿主
+        // 还在 —— 所以放在它之后、场景加载之前是唯一正确的窗口。
+        //
+        // 失败不阻断场景加载：用户至少要能看见场景、能改别的、能去修脚本。
+        // 但**必须让他看见失败**（日志红字 + 状态栏常驻提示）。
+        loadProjectManagedScripts();
+
         const QString scene = project.scenePath();
         if (!scene.isEmpty() && QFileInfo::exists(scene)) {
             if (!openScenePath(scene))
@@ -1853,6 +1866,34 @@ void MainWindow::applyInputMappingsToEngine()
     Shit::Input::InitMappings();
 }
 
+/// 接入项目的 C# 脚本宿主（`enterProject` 调，**必须在场景加载之前**）。
+///
+/// 为什么要有这个包装而不是让 enterProject 直接调 preview：
+/// 失败必须同时落到「日志面板红字」+「状态栏」两处。只进日志的话，日志面板
+/// 常被折叠在底部标签页里，用户看到的是"脚本不跑、什么都没有"；只进状态栏
+/// 的话，3 秒后就消失了。两处都写是刻意重复。
+bool MainWindow::loadProjectManagedScripts()
+{
+    if (!m_preview || !m_preview->isRunning()) return false;
+
+    // 非 C# 项目（C++ 插件 / 无脚本）：preview 内部直接返回 true，不提示任何东西。
+    const bool ok = m_preview->loadProjectManagedScripts(m_project);
+    if (ok) {
+        if (m_preview->isManagedScriptsActive()) {
+            m_log->appendMessage(tr("C# 脚本宿主已接入（程序集：%1）")
+                .arg(m_project.scriptAssemblyPath()));
+        }
+        return true;
+    }
+
+    const QString reason = m_preview->lastManagedLoadError();
+    m_log->appendMessage(tr("C# 脚本宿主加载失败：%1").arg(reason), Qt::red);
+    m_log->appendMessage(tr("—— 场景里的托管组件将无法实例化，C# 脚本在本次会话内不会运行。"
+                            "请检查 SDK 安装与脚本构建后重新打开项目。"), Qt::red);
+    statusBar()->showMessage(tr("C# 脚本未加载：脚本不会运行（详见日志面板）"), 15000);
+    return false;
+}
+
 void MainWindow::onBuildScripts()
 {
     if (!hasProject()) return;
@@ -1898,10 +1939,26 @@ void MainWindow::onBuildScripts()
             return;
         }
 
+        // 托管 SDK 目录（`dotnet build` 的 HintPath 指向它）。
+        //
+        // 这一行只是**前置提示**，不是新的失败分支：真正找不到时 `dotnet build`
+        // 也会失败，但它的原始报错是 `MSB3245: 未能解析引用` / `HintPath 找不到`，
+        // 用户看不懂那跟"SDK 没装全"的关系。这里先把话说清楚，再让构建去跑
+        //（构建仍可能因为别的原因失败，所以不 return）。
+        const QString scriptingDir = m_project.sdkDir().trimmed() + "/lib/dotnet";
+        if (!QFileInfo::exists(scriptingDir + "/ShitEngine.Scripting.dll")) {
+            m_log->appendMessage(
+                tr("警告：%1 下找不到 ShitEngine.Scripting.dll —— "
+                   "脚本工程引用的托管 API 程序集缺失，构建很可能失败。\n"
+                   "请重新执行 cmake --install 安装完整 SDK"
+                   "（该程序集应被安装到 <SDK>/lib/dotnet/）。").arg(scriptingDir),
+                Qt::red);
+        }
+
         m_log->appendMessage(tr("──── 构建 C# 脚本开始 ────"));
         m_scriptBuilder->buildCSharp(m_project.scriptProjectFile(),
                                      m_project.binDir(),
-                                     m_project.sdkDir().trimmed() + "/lib/dotnet");
+                                     scriptingDir);
         statusBar()->showMessage(tr("正在构建 C# 脚本…"));
         return;
     }
@@ -1959,6 +2016,19 @@ void MainWindow::onBuildFinished(bool success)
     }
     if (!m_preview || !m_preview->isRunning()) return;
 
+    // ── C# 脚本工程：走托管热重载分支（与下面的 C++ 插件路径彻底分开）──
+    //
+    // 为什么必须在最前面分流：下面那段查 `build/out/<dll>` 再拷到 `bin/`，
+    // 那是 **C++ 插件**的产物约定（CMake 把 DLL 写进构建目录，编辑器占着
+    // `bin/` 那份，所以要走"临时目录 → 覆盖拷贝"）。而 C# 的 `dotnet build`
+    // **直接写 `bin/`**（模板里 `<OutputPath>..\bin\</OutputPath>`），
+    // `build/out/` 对 C# 项目根本不存在 —— 不分流的话 C# 构建成功后必然
+    // 落进"构建产物缺失"分支，然后把一次**成功的构建**报成失败。
+    if (m_project.scriptLanguage() == Project::ScriptLanguage::CSharp) {
+        onManagedBuildFinished(success);
+        return;
+    }
+
     // 构建成功：产物在 build/out/（MSBuild 写临时目录，避开编辑器对 bin/ DLL 的占用）
     const QString srcDll = m_project.buildOutDir() + "/" + m_project.pluginDllFileName();
     const QString dstDll = m_project.pluginDllPath();
@@ -2005,6 +2075,91 @@ void MainWindow::onBuildFinished(bool success)
     }
 
     // 由「▶ 运行」触发的构建：成功后热重载完毕 → 进入运行态
+    if (m_playPendingBuild) {
+        m_playPendingBuild = false;
+        enterPlayMode();
+    }
+}
+
+/// C# 脚本构建收尾（`onBuildFinished` 的 C# 分支）。
+///
+/// 与 C++ 那条路的**唯一区别是屏障**：C++ 插件热重载要销毁场景对象（vtable
+/// 在 DLL 里，FreeLibrary 后虚调用即 UAF），所以那边重载完必须
+/// `setGameObject(nullptr)` 清掉一切选中态再重建。托管脚本反过来 ——
+/// `ManagedComponent` 是引擎 DLL 里的真 C++ 对象，`ReloadWithSceneBarrier`
+/// **保留对象**、只重建托管实例，因此对象地址、组件 UUID、已改字段值全不变。
+///
+/// 由此推出两件事：
+///   1. **选中态仍然有效**，不需要清空（清了反而打断用户的编辑上下文）；
+///   2. 但**组件集合可能变化**（新脚本可能改了字段表、或类型不再存在），
+///      所以场景树和检查器仍要重挂一次——树按对象重建、检查器重读字段。
+void MainWindow::onManagedBuildFinished(bool success)
+{
+    // 失败路径已在 onBuildFinished 开头处理（含 m_playPendingBuild 复位），
+    // 这里只会被成功调用；保留形参是为了让调用点读起来对称。
+    if (!success) return;
+
+    // 程序集路径一律走 Project::scriptAssemblyPath()：
+    // C# 项目的 config.json 刻意不写 plugins，pluginDllPath() 对它恒为空。
+    const QString assembly = m_project.scriptAssemblyPath();
+    if (assembly.isEmpty()) {
+        m_log->appendMessage(tr("C# 脚本程序集路径无法确定——未重载（详见日志面板）"), Qt::red);
+        statusBar()->showMessage(tr("脚本未更新：程序集路径未知"), 8000);
+        return;
+    }
+    if (!QFileInfo::exists(assembly)) {
+        // dotnet build 成功却没产出程序集：通常是 .csproj 的 OutputPath 被改过，
+        // 或脚本工程里一个 .cs 都没有（CS2008）。明确说出来，别静默。
+        m_log->appendMessage(
+            tr("构建成功但脚本程序集不存在（%1）——未重载。\n"
+               "请检查 Scripts/ 下的 .csproj 是否仍把产物输出到 bin/。").arg(assembly),
+            Qt::red);
+        statusBar()->showMessage(tr("构建产物缺失，脚本未更新"), 8000);
+        if (m_playPendingBuild) {
+            m_playPendingBuild = false;
+            if (m_playAction) m_playAction->setChecked(false);
+        }
+        return;
+    }
+
+    // 热重载：三步编排（保留对象 → 释放 GCHandle → 重载程序集 → 重建实例）
+    // 全部封在 ScriptBridge::ReloadWithSceneBarrier 里，preview 只做转发。
+    // **不要在这里手写那三步**——顺序写反即 UAF。
+    if (m_preview->reloadManagedScripts(assembly)) {
+        // 组件集合可能变（字段表/类型没了）：重挂树 + 检查器。
+        // 选中态**保留**（对象地址没变，UUID 也没变），只是重新绑定一次。
+        Shit::GameObject *sel = m_sceneTree->selectedObject();
+        Shit::Scene *scene = m_preview->getScene();
+        m_sceneTree->setScene(scene, /*autoSelect=*/false);
+        if (sel && scene && scene->containsGameObject(sel))
+            m_sceneTree->selectObject(sel);   // 触发 objectSelected → 检查器/Gizmo 重绑
+        else
+            m_inspector->setGameObject(nullptr);
+        m_sceneViewport->setEditScene(scene);
+
+        // 托管路径不重建对象 → 存档快照仍然对得上，但字段值可能被脚本改过
+        //（OnStart 之类），重算一次 dirty 保证标题栏 * 不撒谎。
+        refreshDirtyFromSaved();
+        m_log->appendMessage(tr("C# 脚本已重载：场景对象与字段值保持不变"));
+        statusBar()->showMessage(tr("C# 脚本已重载"), 3000);
+    } else {
+        // 失败必须弹窗：此前这类失败只写日志，用户会以为新脚本已经生效，
+        // 接着调一个根本不存在的逻辑——"脚本不跑但也不报错"是本项目的老坑。
+        m_log->appendMessage(tr("C# 脚本热重载失败：新脚本未加载，场景仍在用旧脚本"), Qt::red);
+        statusBar()->showMessage(tr("C# 脚本热重载失败，脚本未更新"), 8000);
+        QMessageBox::warning(this, tr("C# 脚本重载失败"),
+            tr("新脚本未能加载，场景仍是旧脚本。\n\n"
+               "常见原因：程序集被其他进程占用、脚本有编译期未发现的类型加载错误。\n"
+               "详细输出见日志面板；如需彻底重来，可关闭并重新打开项目。"));
+        // 由「▶ 运行」触发的构建：脚本没换成，别进运行态（进了也是旧逻辑）
+        if (m_playPendingBuild) {
+            m_playPendingBuild = false;
+            if (m_playAction) m_playAction->setChecked(false);
+        }
+        return;
+    }
+
+    // 由「▶ 运行」触发的构建：成功后进入运行态（与 C++ 路径一致）
     if (m_playPendingBuild) {
         m_playPendingBuild = false;
         enterPlayMode();

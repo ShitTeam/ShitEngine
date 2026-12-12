@@ -41,6 +41,8 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Shit {
 
@@ -82,8 +84,39 @@ namespace Shit {
 		 * 直接读这两个值。`onCreate` 里引擎还没把本组件写进场景 uuid 索引，
 		 * 因此那一刻托管侧 `IsValid` 为假 —— 这是刻意的顺序（见
 		 * `ShitScriptHostApi.h` 的 `Host_CreateInstance` 说明）。
+		 *
+		 * 实例建成后会把**挂载前暂存的字段写入重放一遍**（见
+		 * `queuePendingFieldWrite` 的说明）—— 这是 `.scene` 字段能活过
+		 * "先写字段、后挂载"这个顺序的唯一原因。
 		 */
 		bool ensureScriptInstance();
+
+		/**
+		 * @brief 实例未就绪时暂存一次字段写入（供实例建成后重放）
+		 *
+		 * ── 为什么需要它（真实缺陷，非防御性代码）────────────────────────────
+		 * `Prefab::applyInternal` 的顺序是：**先**用工厂建组件 → **再**把
+		 * `.scene` 里的字段逐个 `FieldCodec::FromJson` 写进去 → **最后**
+		 * `addComponentInstance` 挂载。而托管实例只在挂载后
+		 * （`ManagedComponent::onAttach`）才创建 —— 于是字段写入的那一刻
+		 * `m_script == 0`，写访问器找不到实例，返回 false，
+		 * `Prefab` 打一条「字段 X 无法从 JSON 恢复」的 WARN，**值直接丢失**。
+		 *
+		 * 症状是"保存场景时字段是对的，重新打开就变回 C# 里写的默认值"，
+		 * 而且每个字段都刷一条 WARN —— 看起来像序列化格式坏了，实际是
+		 * 时序问题。原生组件没有这个矛盾（字段就在 C++ 对象内存里，随对象
+		 * 一起存在），只有托管组件才有"字段在别处"这个第二层。
+		 *
+		 * 所以这里把值先存下来，等 `ensureScriptInstance()` 成功后按原顺序
+		 * 重放。重放走**与写入完全相同的路径**（`Script_WriteField`），
+		 * 不另造一套编码。
+		 *
+		 * 只在实例未就绪时才走这条路；实例已存在时写入是即时的（正常编辑）。
+		 */
+		void queuePendingFieldWrite(std::string fieldName, std::string jsonValue);
+
+		/// @brief 是否有待重放的字段写入（诊断/测试用）
+		bool hasPendingFieldWrites() const { return !m_pendingWrites.empty(); }
 
 		// ── 生命周期（全部转发到托管侧，语义与 C++ 逐一对应）──
 		void onCreate() override;
@@ -124,6 +157,19 @@ namespace Shit {
 		uint32_t           m_scriptTypeId = 0;
 		ShitScriptInstance m_script       = 0;
 		bool               m_reportedMissing = false; ///< 宿主不可用时只报一次（避免每帧刷屏）
+
+		/**
+		 * @brief 实例未就绪期间暂存的字段写入（名称 + 已编码好的 JSON 文本）
+		 *
+		 * 用 `vector` 而不是 `map`：重放顺序应与写入顺序一致，而字段之间的
+		 * 依赖（一个字段的 setter 读另一个字段）在托管侧是用户代码，谁也
+		 * 不知道哪个顺序对 —— 保持原序是最不容易错的选择。
+		 *
+		 * 存**已编码的 JSON 文本**而不是 `FieldValue`：`FieldValue` 里含
+		 * `std::string`/容器，复制它没有额外好处，而 JSON 文本就是
+		 * `Script_WriteField` 的入参形态，重放时零转换。
+		 */
+		std::vector<std::pair<std::string, std::string>> m_pendingWrites;
 	};
 
 } // namespace Shit

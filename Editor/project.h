@@ -102,7 +102,24 @@ public:
     /// 由项目名推导 DLL 名（静态，供文档/向导使用）
     static QString scriptTargetName(const QString &projectName);
 
-    bool hasScripts() const;   ///< Scripts/CMakeLists.txt 是否已生成
+    /**
+     * @brief 脚本产物的**绝对路径**（按脚本语言分派，Phase 3.4 收尾）
+     *
+     * C++  → `config.plugins[0].path`（`pluginDllPath()`，插件 DLL）
+     * C#   → `bin/<Name>Scripts.dll`（`dotnet build` 的 `<OutputPath>..\bin\`）
+     *
+     * **为什么必须统一到一个入口**：C# 项目的 config.json 刻意**不写 `plugins`**
+     * （那是 C++ 插件的加载列表，塞进托管程序集会让 `PluginManager` 报缺导出函数），
+     * 所以 `pluginDllPath()` 对 C# 项目**恒为空**。此前导出与编辑器预览各自
+     * 用 `pluginDllPath()` 找 C# 程序集，两条路都必然失败，且失败信息是
+     * 「未构建」—— 把「路径解析错了」伪装成「你没构建」。
+     *
+     * 返回的路径**不保证存在**（调用方自己判 `QFileInfo::exists`）；
+     * 无脚本或无法推导时返回空串。
+     */
+    QString scriptAssemblyPath() const;
+
+    bool hasScripts() const;   ///< Scripts/CMakeLists.txt 或 Scripts/<Name>Scripts.csproj 是否存在
 
     // ---- 输入映射（config.json 的 inputMappings 段，与引擎 settings.json 同构）----
     /// 输入映射配置；项目未配置时返回空对象

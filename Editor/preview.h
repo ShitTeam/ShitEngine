@@ -11,6 +11,8 @@
 
 namespace Shit { class EngineContext; class Scene; class CameraComponent; class PluginManager; }
 
+class Project;
+
 /// 引擎预览：单一 EngineContext + 单一场景，含编辑器相机（scene_camera 约定名）
 /// 与游戏相机（任意名称，从场景启用相机中挑选，Unity 语义）。
 /// 每帧两次渲染 pass（各只渲一个相机）→ 读回两个逻辑尺寸画面，分别供场景/运行视口。
@@ -79,6 +81,34 @@ public:
     /// @param assemblyPath 脚本程序集路径
     bool loadManagedScripts(const QString &hostDllPath, const QString &assemblyPath);
 
+    /**
+     * @brief 按项目配置加载托管脚本宿主（编辑器打开项目时调用，Phase 3.5 收尾）
+     *
+     * 与 `loadProjectConfig()` 的分工：那个管 **C++ 插件**（`PluginManager`），
+     * 这个管 **C# 程序集**（`ScriptBridge`）。两者刻意不合并成"加载项目脚本"——
+     * 语言二选一，合并只会造出一个内部按语言分叉的函数。
+     *
+     * **必须在场景加载之前调用**（mainwindow 的 enterProject）：`.scene` 里的
+     * 托管组件按类型名反查 `TypeRegistry`，宿主没加载时那个名字根本不存在，
+     * 反序列化会把托管组件整块丢掉（且旧实现里连一条报错都没有）。
+     *
+     * 项目不是 C# 脚本工程（没有 `.csproj`）时直接返回 true —— 不是失败，
+     * 只是没有托管脚本可加载（C++ 项目、纯场景项目都走这里）。
+     *
+     * 宿主 DLL 位置：优先 `<sdk>/bin/`（`cmake --install` 的布局），再退回
+     * 编辑器 exe 同目录（开发树里 out/build/<配置>/bin/ 直接跑的情况）。
+     *
+     * @return 需要托管脚本且加载成功返回 true；无需托管脚本返回 true；
+     *         需要但失败返回 false（调用方负责把原因摆到用户面前）
+     */
+    bool loadProjectManagedScripts(const Project &project);
+
+    /// 最近一次 loadProjectManagedScripts 失败的原因（空 = 无失败；供 mainwindow 提示）
+    QString lastManagedLoadError() const { return m_managedLoadError; }
+
+    /// 当前是否已启用托管脚本（宿主就绪 + 至少注册成功过）
+    bool isManagedScriptsActive() const { return m_managedActive; }
+
     /// 设置运行状态：true=引擎逻辑运行，false=暂停（画面静止）
     void setPlaying(bool playing);
 
@@ -120,6 +150,14 @@ private:
     int m_logicalHeight = 0;
     bool m_running = false;
     bool m_stepRequested = false;   ///< 单步请求（Ctrl+Shift+P：暂停态推进一帧）
+
+    // ── 托管脚本（C#）状态 ──
+    /// 宿主是否已由本预览接入（= loadProjectManagedScripts 成功过）
+    bool m_managedActive = false;
+    /// 当前已加载的脚本程序集绝对路径（换项目时判断要不要热重载）
+    QString m_managedAssemblyPath;
+    /// 最近一次加载失败的原因（loadProjectManagedScripts 写，mainwindow 读去提示用户）
+    QString m_managedLoadError;
 };
 
 #endif // PREVIEW_H

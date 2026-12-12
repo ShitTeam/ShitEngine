@@ -35,6 +35,7 @@ add_executable(ShitEngineTests
     capi_smoke.c
     # ── 托管脚本身份（阶段 3.2；不依赖 .NET，四平台可跑）──
     test_managed_identity.cpp
+    test_managed_scene_roundtrip.cpp
 )
 
 # capi_smoke.c 必须由 **C 编译器**编译，不能跟着 C++ 走。

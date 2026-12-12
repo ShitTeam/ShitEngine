@@ -7,6 +7,30 @@
 
 ## [Unreleased]
 
+### 修复（Phase 3 收尾 —— 6 个"整条链路跑不通"的缺陷）
+
+> 这些缺陷有一个共同特征：**单元测试全绿，但真实的编辑器 / 导出游戏里链路是断的**。
+> 原因是 `scripthost_e2e.c` 走纯 C 路径、绕开了 Editor 与 Runtime，于是"宿主本身能用"
+> 被误当成"C# 集成能用"。以下每一条都是在真机装配导出包并运行 `ShitRuntime.exe` 时
+> 暴露出来的，不是代码审查发现的。
+
+- **编辑器从未加载过 C# 脚本宿主**：`EnginePreview::loadManagedScripts()` / `reloadManagedScripts()` 在整个仓库里**零调用点**（grep 只命中定义与声明）。于是编辑器打开 C# 项目时 `ScriptBridge` 从未被调用、托管类型从未注册进 `TypeRegistry`、场景里的托管组件根本不存在 —— **C# 脚本在编辑器里完全不运行**。新增 `EnginePreview::loadProjectManagedScripts(const Project&)`，在 `enterProject` 的场景加载**之前**调用（顺序硬约束：`.scene` 里的托管组件按类型名反查 `TypeRegistry`，宿主没加载时那个名字不存在，反序列化会把组件整块丢掉且不报错）；失败时日志红字 + 状态栏双写，不再静默。`onBuildFinished` 增加 C# 分流：走 `reloadManagedScripts`（保留场景对象）而不是 C++ 插件的 `reloadProjectPlugins`（销毁场景对象 —— 对托管是错的，`ManagedComponent` 是引擎 DLL 里的真 C++ 对象，销毁就丢位置与已改字段）。
+- **`Runtime` 从不加载 C# 宿主 —— 导出的游戏里脚本完全不跑**：`Runtime/src/main.cpp` 只有 `PluginManager`（C++ 插件）路径，而 C# 项目的 `config.json` 写的是 `scriptAssembly`、**刻意不写 `plugins`**。于是导出包双击后场景里的托管组件全部"查不到类型"。现在在插件加载之后、`LoadSceneFromFile` **之前**按 `scriptAssembly` 加载宿主；缺失或加载失败是**硬失败**（`return 1` 并打出修法），因为写了 `scriptAssembly` 就说明这个游戏靠脚本跑，静默降级会得到"游戏启动了、画面在、但什么都不发生"。清理顺序同步修正：`ScriptBridge::Unload()` 必须在 `Game::Destroy()` **之后**（场景里的 `ManagedComponent` 持有 `GCHandle`，先卸宿主 = UAF）。`ShitEngine.h` 统一入口新增 `ScriptBridge.h`（它不 include 任何托管头、不链接 hostfxr，不会给没有 .NET 的机器增加编译期依赖）。
+- **托管字段的 `.scene` 往返静默丢值**（最隐蔽的一条）：`Prefab::applyInternal` 的顺序是「工厂建组件 → 写字段 → 挂载」，而托管实例只在**挂载后**才创建，于是字段写入那一刻 `m_script == 0`，写访问器返回 false、值被丢弃、每个字段刷一条 `[Prefab] 字段 X 无法从 JSON 恢复`。症状是「保存场景时字段是对的，重开就变回 C# 默认值」，而日志把方向指向"序列化格式坏了"——实际是时序问题（原生组件无此矛盾：字段就在 C++ 对象内存里）。新增 `ManagedComponent::queuePendingFieldWrite()` + `m_pendingWrites`：实例未就绪时写入**入队并返回 true**（值确实被接收了，只是延后落盘；返回 false 会打误导性 WARN），`ensureScriptInstance()` 建成实例后**在返回前**按原顺序重放（必须早于 `OnStart`，否则用户代码读到默认值）。真机验证：场景写 `Observed=7777 / ObservedText="最终验证"`，探针脚本 `OnStart` 观察到完全一致的值。
+- **C# 项目导出永远失败**：`collectDotnetPayload()` 用 `project.pluginDllPath()` 找托管程序集，而该方法读 `config.json` 的 `plugins` 数组（C# 项目不写它），于是恒返回空串、报「C# 脚本程序集未构建」—— 把「路径解析错了」伪装成「你没构建」。新增 `Project::scriptAssemblyPath()` 作为**唯一**的脚本产物路径入口（按磁盘实际内容分派：`.csproj` 存在 → `bin/<Name>Scripts.dll`，否则 `pluginDllPath()`），导出器与编辑器预览共用它。失败信息按「配置问题 / 构建问题」分开报。
+- **SDK 安装缺托管 SDK 程序集**：`Engine/CMakeLists.txt` 没有任何 install 规则把 `ShitEngine.Scripting.dll` 装到 `<sdk>/lib/dotnet/`，而项目模板与导出器都按那个约定查找 —— **新建的 C# 项目 `HintPath` 指向不存在的路径，`dotnet build` 直接失败**。新增动态 GLOB 的 install(CODE)（找不到时 STATUS 提示而不 configure 失败 —— 引擎必须能在没有 .NET 的机器上安装与编译）。
+- **导出包缺宿主运行所需的文件**（真机 `LoadLibrary` 报 126 / 「找不到 runtimeconfig」）：导出器只拷了 `ShitScriptHost.dll`，漏了宿主 boot 必需的三个文件（`ShitScriptHost.Managed.dll` / `.runtimeconfig.json` / `.deps.json`）与它的直接依赖 `nethost.dll`。原生 shim 按**自己所在目录**硬编码查找这几个文件，没有任何搜索策略会去别处找。现在逐个校验且**缺任何一个都是硬失败** —— 产出"双击后进程立刻退出"的包比导出时报错糟得多，而 126 既不说是哪个依赖缺失、也不区分"文件不存在"与"依赖不存在"。
+
+### 修复（编辑器 / 构建）
+
+- **`preview.h` 的文档注释被 `*/` 提前闭合**：注释里写了 `out/build/*/bin/`，其中的 `*/` 结束块注释，后续文档文本变成注释外代码，MSVC 报一串 `C2143 / C2018 / C3872` 并连带 `preview.cpp` 一片 `C2065`。改为 `out/build/<配置>/bin/`。
+- **`ScriptBuilder` 的 C# 构建前缺少 SDK 检查**：托管 SDK 目录为空时给出可读提示，而不是让 `dotnet build` 抛一条 HintPath 找不到的原始错误。
+
+### 测试
+
+- 新增 `Tests/test_managed_scene_roundtrip.cpp`（4 用例 / 23 断言）—— 守护「实例未就绪时字段写入进队列而不是丢失」这条修复。**刻意不依赖 .NET**：要测的是队列语义（写访问器在实例缺失时做了什么），不是 CLR 本身，而 CI 四平台里三个没有 .NET。用例总数 151 → **155 用例 / 1687 断言**，MinGW Debug 与 MSVC Debug 双工具链全绿。
+- 真机端到端：装配完整导出包（SDK bin + 托管宿主四件套 + nethost + 脚本程序集 + 自包含 .NET）并运行 `ShitRuntime.exe`，验证「3 个脚本类型注册 → 场景加载 → 托管组件字段从 `.scene` 恢复 → `OnStart` 观察到正确值」全链路。
+
 ### 新增
 
 - **C# 脚本宿主 `ShitScriptHost.dll`（阶段 3.1/3.2/3.5）—— C# 集成正式打通**：新增**两张 C 表**的完整实现。`ShitApi.h`（Phase 2，引擎→调用方）之外新增 `Engine/include/ShitEngine/CApi/ShitScriptHostApi.h`（调用方→引擎的反向表），两者合起来才是完整跨语言契约。落地形态是「原生 shim + 托管程序集」两层：
