@@ -33,6 +33,11 @@
 #include "ShitEngine/Scene/Scene.h"
 #include "ShitEngine/Scene/SceneManager.h"
 #include "ShitEngine/Scene/SceneSerializer.h"
+#include "ShitEngine/Scene/FixedStepAccumulator.h"
+
+// System（Scene::registerSystem<T>() 的 T 需完整定义，故随统一入口暴露）
+#include "ShitEngine/System/System.h"
+#include "ShitEngine/System/BehaviorSystem.h"
 
 // GameObject
 #include "ShitEngine/GameObject/GameObject.h"
@@ -65,9 +70,12 @@
 #include "ShitEngine/Resource/ResourceManager.h"
 
 // Reflection
+#include "ShitEngine/Reflection/FieldKind.h"
 #include "ShitEngine/Reflection/TypeInfo.h"
 #include "ShitEngine/Reflection/TypeRegistry.h"
 #include "ShitEngine/Reflection/Macros.h"
+#include "ShitEngine/Reflection/EngineTypes.h"
+#include "ShitEngine/Reflection/FieldCodec.h"
 
 // UI
 #include "ShitEngine/UI/UITransform.h"

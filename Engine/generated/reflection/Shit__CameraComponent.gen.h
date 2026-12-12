@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_CameraComponent() {
-    Shit::ReflectType("CameraComponent", sizeof(CameraComponent))
+    Shit::ReflectType("CameraComponent", sizeof(CameraComponent), "Shit::CameraComponent")
         .Base("Component")
         .Field("m_worldSize",
             &Shit::CameraComponent::m_worldSize, "Vector2")

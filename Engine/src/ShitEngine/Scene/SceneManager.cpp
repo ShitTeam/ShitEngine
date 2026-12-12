@@ -37,6 +37,13 @@ namespace Shit {
 			return false;
 		}
 
+		// 版本校验前置于任何实例化：不兼容直接失败并保持当前场景不变
+		// （fromJson 内部也有同一道校验，此处提前失败可避免"已建空场景再丢弃"）
+		if (std::string verr; !SceneSerializer::checkVersion(doc, &verr)) {
+			ST_CORE_ERROR("[SceneManager] 场景版本不兼容，拒绝加载 ({}): {}", path, verr);
+			return false;
+		}
+
 		// 场景名取文件名（去扩展名）
 		std::string name = path;
 		if (auto slash = name.find_last_of("/\\"); slash != std::string::npos)

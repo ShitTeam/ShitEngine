@@ -1,6 +1,7 @@
 #pragma once
 #include "ShitEngine/Core/Core.h"
 #include "ShitEngine/Reflection/Macros.h"
+#include <cstdint>
 
 
 namespace Shit {
@@ -18,6 +19,7 @@ namespace Shit {
      */
     class SHIT_API SHIT_REFLECT(WhiteList) System {
         SHIT_REFLECT_BODY(System)
+        friend class Scene;   ///< registerSystem 时写入稳定 typeId
     public:
         System(int priority = 0);
         virtual ~System();
@@ -47,11 +49,20 @@ namespace Shit {
         int getPriority() const { return m_priority; }
         void setPriority(int priority) { m_priority = priority; }
 
+        /// @brief 系统的稳定类型 ID（Phase 1.2；由 Scene::registerSystem 写入）
+        uint32_t getTypeId() const { return m_typeId; }
+
+    private:
+        /// @brief 由 Scene 注册系统时写入（跨语言身份，与 Component::getTypeId 同源）
+        void setTypeId(uint32_t typeId) { m_typeId = typeId; }
+
     protected:
         SHIT_META(Disable)
         int m_priority;          ///< 优先级（小值先执行）
         SHIT_META(Disable)
         Scene* m_scene = nullptr; ///< 所属场景
+        SHIT_META(Disable)
+        uint32_t m_typeId = 0;   ///< 稳定类型 ID（见 TypeRegistry::TypeIdOf）
 
         /// @brief 内部：把认领过的组件标记为未注册（系统销毁/注销时调用）。
         /// 否则组件 m_isRegistered 残留 true，同类系统重新注册时 System::init 补扫会跳过它们，

@@ -66,19 +66,14 @@ namespace Shit {
 		// PhysicsSystem2D(50) 的物理步进——脚本在本步施加的力/速度立即参与本步模拟。
 		// 高帧率下部分渲染帧一次固定步都不跑（累加不足一步）、低帧率下一帧连跑多步；
 		// 全局暂停时整体冻结（与「暂停冻结 onUpdate + 物理」语义一致）。
+		// 步数结算（累积/上限/钳制）由 FixedStepAccumulator 承担（纯逻辑、可单测）
 		if (!Game::IsPaused()) {
-			m_fixedAccumulator += Time::GetDeltaTime();
-			int steps = 0;
-			while (m_fixedAccumulator >= FIXED_TIME_STEP && steps < MAX_FIXED_STEPS_PER_FRAME) {
+			const int steps = m_fixedAccumulator.advance(Time::GetDeltaTime());
+			for (int s = 0; s < steps; ++s) {
 				for (size_t i = 0; i < m_systems.size(); ++i) {
 					if (m_systems[i]) m_systems[i]->fixedUpdate(FIXED_TIME_STEP);
 				}
-				m_fixedAccumulator -= FIXED_TIME_STEP;
-				++steps;
 			}
-			// 防止累积器无限增长（断点调试/卡顿后爆发）——超出上限即丢弃，进入慢动作而非穿透
-			if (m_fixedAccumulator > FIXED_TIME_STEP * MAX_FIXED_STEPS_PER_FRAME)
-				m_fixedAccumulator = FIXED_TIME_STEP * MAX_FIXED_STEPS_PER_FRAME;
 		}
 
 		// ── 变步长阶段：每渲染帧一次 ──
@@ -408,8 +403,8 @@ bool added = false;
 		for (size_t i = 0; i < count; ++i) {
 			// 按值拷贝：destroy() 回调内 push_back 追加条目会使 vector 重分配，
 			// 引用（const auto&）会悬垂——find 用悬垂 key 是未定义行为。
-			const std::type_index type = m_pendingRemoveSystems[i];
-			auto it = m_systemsMap.find(type);
+			const uint32_t typeId = m_pendingRemoveSystems[i];
+			auto it = m_systemsMap.find(typeId);
 			if (it != m_systemsMap.end()) {
 				auto system_ptr = it->second.get();
 
@@ -460,9 +455,10 @@ m_pendingRemoveSystems.erase(m_pendingRemoveSystems.begin(), m_pendingRemoveSyst
 				return nullptr;
 			}
 
-			const std::type_index typeIdx = ti->typeIndex;
+			const uint32_t typeId = ti->typeId;
 			sys->setScene(this);
-			m_systemsMap[typeIdx] = std::unique_ptr<System>(sys);
+			sys->setTypeId(typeId);
+			m_systemsMap[typeId] = std::unique_ptr<System>(sys);
 			m_systems.push_back(sys);
 			m_isSystemsNeedSort = true;
 			sys->init();
@@ -474,7 +470,7 @@ m_pendingRemoveSystems.erase(m_pendingRemoveSystems.begin(), m_pendingRemoveSyst
 		System* Scene::getSystem(const std::string& typeName) const {
 			const TypeInfo* ti = TypeRegistry::Get(typeName);
 			if (!ti) return nullptr;
-			auto it = m_systemsMap.find(ti->typeIndex);
+			auto it = m_systemsMap.find(ti->typeId);
 			return (it != m_systemsMap.end()) ? it->second.get() : nullptr;
 		}
 
@@ -485,17 +481,22 @@ m_pendingRemoveSystems.erase(m_pendingRemoveSystems.begin(), m_pendingRemoveSyst
 		void Scene::unregisterSystem(const std::string& typeName) {
 			const TypeInfo* ti = TypeRegistry::Get(typeName);
 			if (!ti) return;
-			m_pendingRemoveSystems.push_back(ti->typeIndex);
+			m_pendingRemoveSystems.push_back(ti->typeId);
 		}
 
 		std::vector<std::string> Scene::getRegisteredSystemTypeNames() const {
 			std::vector<std::string> names;
 			names.reserve(m_systems.size());
 			for (const auto* sys : m_systems) {
-				const TypeInfo* ti = TypeRegistry::Get(std::type_index(typeid(*sys)));
+				// 优先用注册时写入的稳定 typeId 反查（不依赖 RTTI）；
+				// 兜底 typeid 反查（极早期注册、ID 尚未写入的边界）。
+				const TypeInfo* ti = sys ? TypeRegistry::GetById(sys->getTypeId()) : nullptr;
+				if (!ti && sys) {
+					ti = TypeRegistry::Get(std::type_index(typeid(*sys)));
+				}
 				if (ti) {
 					names.push_back(ti->name);
-				} else {
+				} else if (sys) {
 					names.push_back(Shit::DemangleTypeName(typeid(*sys).name()));
 				}
 			}
@@ -513,17 +514,17 @@ m_pendingRemoveSystems.erase(m_pendingRemoveSystems.begin(), m_pendingRemoveSyst
 		}
 
 		void Scene::unregisterSystemsBySource(const std::string& source) {
-			// 收集需要移除的系统 type_index
-			std::vector<std::type_index> toRemove;
-			for (const auto& [typeIdx, sys] : m_systemsMap) {
-				const TypeInfo* ti = TypeRegistry::Get(typeIdx);
+			// 收集需要移除的系统 typeId
+			std::vector<uint32_t> toRemove;
+			for (const auto& [typeId, sys] : m_systemsMap) {
+				const TypeInfo* ti = TypeRegistry::GetById(typeId);
 				if (ti && ti->source == source) {
-					toRemove.push_back(typeIdx);
+					toRemove.push_back(typeId);
 				}
 			}
 			// 逐个延迟移除（防迭代中修改 map）
-			for (const auto& typeIdx : toRemove) {
-				m_pendingRemoveSystems.push_back(typeIdx);
+			for (const auto& typeId : toRemove) {
+				m_pendingRemoveSystems.push_back(typeId);
 			}
 		}
 

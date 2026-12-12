@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_CircleCollider2D() {
-    Shit::ReflectType("CircleCollider2D", sizeof(CircleCollider2D))
+    Shit::ReflectType("CircleCollider2D", sizeof(CircleCollider2D), "Shit::CircleCollider2D")
         .Base("Component")
         .Field("m_radius",
             &Shit::CircleCollider2D::m_radius, "float")

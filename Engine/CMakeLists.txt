@@ -36,6 +36,8 @@ add_library(ShitEngine SHARED
     "src/ShitEngine/Scene/Scene.cpp"
     "src/ShitEngine/Scene/SceneManager.cpp"
     "src/ShitEngine/Scene/SceneSerializer.cpp"
+    "src/ShitEngine/Scene/SceneSerializerVersion.cpp"
+    "src/ShitEngine/Scene/FixedStepAccumulator.cpp"
     # GameObject
     "src/ShitEngine/GameObject/GameObject.cpp"
     "src/ShitEngine/GameObject/ComponentRef.cpp"
@@ -68,6 +70,8 @@ add_library(ShitEngine SHARED
     "src/ShitEngine/System/BehaviorSystem.cpp"
     # Reflection
     "src/ShitEngine/Reflection/TypeRegistry.cpp"
+    "src/ShitEngine/Reflection/FieldKind.cpp"
+    "src/ShitEngine/Reflection/FieldCodec.cpp"
     # UI
     "src/ShitEngine/UI/UITransform.cpp"
     "src/ShitEngine/UI/UIRendererComponent.cpp"

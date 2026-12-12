@@ -66,7 +66,7 @@
 
 | # | 风险 | 说明 |
 |---|------|------|
-| 1 | 反射 `.gen.h` 重新生成 | 改带 `SHIT_FIELD` 的头文件后必须重扫：BUILD_TOOLS=ON 时构建自动；OFF 时使用已提交生成代码，需重新配置 `-DBUILD_TOOLS=ON`（`run-reflectionscanner` 目标仅在 ON 配置下存在）；否则编辑器/序列化看不到新字段，CI 的 check-reflection job 会拦截 |
+| 1 | 反射 `.gen.h` 重新生成 | 改带反射注解（`SHIT_REFLECT`/`SHIT_META` 等）的头文件后必须重扫：BUILD_TOOLS=ON 时构建自动；OFF 时使用已提交生成代码，需重新配置 `-DBUILD_TOOLS=ON`（`run-reflectionscanner` 目标仅在 ON 配置下存在）；否则编辑器/序列化看不到新字段，CI 的 check-reflection job 会拦截 |
 | 2 | 迭代中删除对象 | 编辑器下 `Scene::removeGameObject` 当场 erase（`Scene.cpp:149-180`），遍历中删会迭代器失效（cfa3b8d 教训）；保持「先收集再删」模式 |
 | 3 | 写字段绕过 setter | 编辑器与 Prefab 反序列化都走 `FieldInfo::GetFieldPtr` 直写内存，不触发 setter；涉及引擎状态的字段（如精灵纹理）需 `onAfterDeserialize` 钩子 |
 | 4 | EngineContext 切换 | 编辑器多个 context 并存，插件类型注册、面板操作前都必须 `setCurrent(preview)` |
@@ -292,7 +292,7 @@ virtual void onAfterDeserialize();
 
 **文件 `Render/SpriteRenderer.h` + `.cpp`（纹理路径持久化）**
 
-- 新增 `std::string m_texturePath`（`SHIT_FIELD` + `SHIT_META(({.displayName="纹理路径"}))`）
+- 新增 `std::string m_texturePath`（`SHIT_META(({.displayName="纹理路径"}))`，类已是 `SHIT_REFLECT(BlackList)` 故自动入反射）
 - `setTexturePath(path)`：同步写 `m_texturePath` + 触发原有纹理加载逻辑（`SpriteRenderer::setTexturePath` 已存在）
 - `getTexturePath()` / `override onAfterDeserialize()`：路径非空 → 重新 `ResourceManager::LoadTexture(path)` 重建 `m_sprite`
 

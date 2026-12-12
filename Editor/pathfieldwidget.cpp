@@ -72,6 +72,60 @@ PathFieldSpec pathSpecForFieldName(const std::string& fieldName)
     return spec;
 }
 
+PathFieldSpec pathSpecForAssetType(Shit::AssetType type)
+{
+    // Phase 1.7：显式声明优先于字段名猜测。命名一变（`m_faceImage`）名字推导就失效，
+    // 而 `SHIT_META(.assetType = ...)` 不会——这是把"猜"换成"声明"的意义所在。
+    PathFieldSpec spec;
+    switch (type) {
+    case Shit::AssetType::Texture:
+        spec.isPath = true;
+        spec.dialogTitle = QObject::tr("选择图片");
+        spec.fileFilter = QObject::tr("图片 (*.png *.jpg *.jpeg *.bmp *.webp *.gif)");
+        spec.suffixes = { "png", "jpg", "jpeg", "bmp", "webp", "gif" };
+        break;
+    case Shit::AssetType::Audio:
+        spec.isPath = true;
+        spec.dialogTitle = QObject::tr("选择音频");
+        spec.fileFilter = QObject::tr("音频 (*.wav *.ogg *.mp3 *.flac)");
+        spec.suffixes = { "wav", "ogg", "mp3", "flac" };
+        break;
+    case Shit::AssetType::Font:
+        spec.isPath = true;
+        spec.dialogTitle = QObject::tr("选择字体");
+        spec.fileFilter = QObject::tr("字体 (*.ttf *.otf *.ttc)");
+        spec.suffixes = { "ttf", "otf", "ttc" };
+        break;
+    case Shit::AssetType::Animation:
+        spec.isPath = true;
+        spec.dialogTitle = QObject::tr("选择动画剪辑");
+        spec.fileFilter = QObject::tr("动画剪辑 (*.anim)");
+        spec.suffixes = { "anim" };
+        break;
+    case Shit::AssetType::Scene:
+        spec.isPath = true;
+        spec.dialogTitle = QObject::tr("选择场景");
+        spec.fileFilter = QObject::tr("场景 (*.scene)");
+        spec.suffixes = { "scene" };
+        break;
+    case Shit::AssetType::Prefab:
+        spec.isPath = true;
+        spec.dialogTitle = QObject::tr("选择预置体");
+        spec.fileFilter = QObject::tr("预置体 (*.prefab)");
+        spec.suffixes = { "prefab" };
+        break;
+    case Shit::AssetType::Any:
+        // 任意资产：是路径字段但不限后缀（导出时不做扩展名过滤）
+        spec.isPath = true;
+        spec.dialogTitle = QObject::tr("选择资产文件");
+        spec.fileFilter = QObject::tr("所有文件 (*)");
+        break;
+    case Shit::AssetType::None:
+        break;
+    }
+    return spec;
+}
+
 PathFieldWidget::PathFieldWidget(const PathFieldSpec& spec, QWidget* parent)
     : QWidget(parent)
     , m_spec(spec)

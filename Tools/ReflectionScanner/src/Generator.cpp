@@ -71,7 +71,8 @@ std::string Generator::generateTypeFile(const ReflectedType& type, const std::st
 
     out << "inline bool Register_" << type.name << "() {\n";
 
-    out << "    Shit::ReflectType(\"" << type.name << "\", sizeof(" << type.name << "))\n";
+    out << "    Shit::ReflectType(\"" << type.name << "\", sizeof(" << type.name << "), \""
+        << qualifiedType << "\")\n";
 
     if (type.isEnum) {
         // 枚举：登记每个枚举常量

@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_BoxCollider2D() {
-    Shit::ReflectType("BoxCollider2D", sizeof(BoxCollider2D))
+    Shit::ReflectType("BoxCollider2D", sizeof(BoxCollider2D), "Shit::BoxCollider2D")
         .Base("Component")
         .Field("m_size",
             &Shit::BoxCollider2D::m_size, "Vector2")

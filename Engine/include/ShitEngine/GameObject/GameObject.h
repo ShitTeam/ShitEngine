@@ -9,6 +9,7 @@
 #include "../Component/Component.h"
 #include "../Component/Behavior.h"
 #include "../Component/RendererComponent.h"
+#include "../Reflection/TypeRegistry.h"
 #include "../Scene/Scene.h"
 
 namespace Shit {
@@ -85,7 +86,16 @@ namespace Shit {
 		}
 		void setScene(Scene* scene);  ///< 设置所属场景（同时触发未注册组件的 onAttach）
 		void setNeedDestroy(bool needDestroy) { m_needDestroy = needDestroy; }
-		std::unordered_map<std::type_index, std::unique_ptr<Component>>& getComponents() { return m_components; } ///< 获取全部组件（按 type_index 索引）
+
+		/**
+		 * @brief 获取全部组件（按稳定 typeId 索引）
+		 *
+		 * Phase 1.2 把键从 `std::type_index` 换成 `uint32_t typeId`：
+		 *   - `type_index` 是进程内 RTTI 地址，跨 DLL/跨编译器不稳定，C# 侧更不存在；
+		 *   - `typeId` 由 TypeRegistry 单调分配、永不复用，是可序列化的跨语言身份。
+		 * 未注册类型也能拿到 ID（惰性分配），因此"反射表未初始化就挂组件"不会塌成同一个桶。
+		 */
+		std::unordered_map<uint32_t, std::unique_ptr<Component>>& getComponents() { return m_components; }
 
 		/// @brief 只读遍历全部组件（供系统补扫等使用，避免暴露内部可变 map）
 		/// 安全遍历：先快照指针再逐回调，且回调前重验组件仍归属本对象——
@@ -130,7 +140,7 @@ namespace Shit {
 		T* addComponent(Args&&... args) {
 			static_assert(std::is_base_of_v<Component, T>, "添加的组件必须继承自 Component！");
 
-			auto type_index = std::type_index(typeid(T));
+			const uint32_t typeId = TypeRegistry::TypeIdOf<T>();
 
 			if (hasComponent<T>()) { // 是否已经存在
 				return getComponent<T>();
@@ -140,11 +150,12 @@ namespace Shit {
 			auto new_component = std::make_unique<T>(std::forward<Args>(args)...);
 			T* new_component_ptr = new_component.get();
 			new_component->setOwner(this);
+			new_component->setTypeId(typeId);
 
 			// 先插入容器，再触发生命周期回调。若 onAttach/onCreate 内销毁了 owner
 			//（如 removeGameObject 立即清理），对已释放对象写 map 会堆破坏；先入表则
 			// 回调内可以安全地把自己移除，clean() 也能遍历到它。
-			m_components[type_index] = std::unique_ptr<Component>(new_component.release());
+			m_components[typeId] = std::unique_ptr<Component>(new_component.release());
 			if (m_scene) m_scene->bumpGeneration();   // 组件结构变更：通知场景代数递增
 
 			// 捕获回调可能用到的数据：回调内可能销毁 owner（this），之后不能再触碰 this
@@ -158,7 +169,7 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 				// onCreate 回调可能 removeComponent 移除了本组件（owner 存活时 lifetime 检查不生效），
 				// 先确认组件仍归属本对象，再 isRegistered/onAttach，避免解引用已析构实例
 				{
-					auto it = m_components.find(type_index);
+					auto it = m_components.find(typeId);
 					if (it == m_components.end() || it->second.get() != new_component_ptr) return nullptr;
 				}
 
@@ -174,7 +185,7 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 			// 防御：onCreate/onAttach 回调可能已 removeComponent 移除并析构本组件
 			//（owner 未销毁时 lifetime 检查不生效），先确认组件仍归属本对象再索引。
 			if (scene) {
-				auto it = m_components.find(type_index);
+				auto it = m_components.find(typeId);
 				if (it != m_components.end() && it->second.get() == new_component_ptr) {
 					scene->indexComponentUuid(new_component_ptr);
 				}
@@ -193,9 +204,9 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 		template <typename T>
 		T* getComponent() {
 			static_assert(std::is_base_of_v<Component, T>, "获取的组件必须继承自 Component！");
-			auto type_index = std::type_index(typeid(T));
+			const uint32_t typeId = TypeRegistry::TypeIdOf<T>();
 
-			if (auto it = m_components.find(type_index); it != m_components.end()) {
+			if (auto it = m_components.find(typeId); it != m_components.end()) {
 				return static_cast<T*>(it->second.get());
 			}
 			return nullptr;
@@ -210,7 +221,7 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 		bool hasComponent() {
 			static_assert(std::is_base_of_v<Component, T>, "检查的组件必须继承自 Component！");
 
-			return m_components.contains(std::type_index(typeid(T)));
+			return m_components.contains(TypeRegistry::TypeIdOf<T>());
 		}
 
 		/**
@@ -222,15 +233,15 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 		template <typename T>
 		void removeComponent() {
 			static_assert(std::is_base_of_v<Component, T>, "移除的组件必须继承自 Component！");
-			removeComponent(std::type_index(typeid(T)));
+			removeComponentById(TypeRegistry::TypeIdOf<T>());
 		}
 
 		/**
-		 * @brief 按类型索引移除组件（编辑器/反射场景用，与 removeComponent<T>() 等价）
-		 * @param typeIndex 组件类型索引（TypeInfo::typeIndex / typeid(T)）
+		 * @brief 按稳定类型 ID 移除组件（编辑器/反射场景用，与 removeComponent<T>() 等价）
+		 * @param typeId 组件类型 ID（`TypeInfo::typeId` / `TypeRegistry::TypeIdOf<T>()`）
 		 */
-		void removeComponent(const std::type_index &typeIndex) {
-			if (auto it = m_components.find(typeIndex); it != m_components.end()) {
+		void removeComponentById(uint32_t typeId) {
+			if (auto it = m_components.find(typeId); it != m_components.end()) {
 				// 先从容器取出再调回调，避免回调内再次 removeComponent 造成迭代器失效/重复回调
 				auto comp = std::move(it->second);
 				m_components.erase(it);
@@ -242,6 +253,23 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 			}
 		}
 
+		/**
+		 * @brief 按 type_index 移除组件（兼容旧调用点；内部转 typeId 查找）
+		 * @deprecated 新代码请用 `removeComponentById(TypeInfo::typeId)`
+		 */
+		void removeComponent(const std::type_index& typeIndex) {
+			// 先用 type_index 找到实际持有的组件，再按其自身的 typeId 移除——
+			// 不能直接用 TypeIdOf(typeIndex)，因为 type_index → typeId 的映射
+			// 在"组件用旧 typeid 挂载、类型后来被重注册"时可能已不同。
+			for (auto& [id, comp] : m_components) {
+				if (!comp) continue;
+				if (std::type_index(typeid(*comp)) == typeIndex) {
+					removeComponentById(id);
+					return;
+				}
+			}
+		}
+
 	private:
 		void clean(); // 清理（只能 Scene 调用）
 		void removeFromParentChildren(); // 从当前父物体的子列表中移除自己
@@ -250,7 +278,7 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 		std::string m_tag; // 标签
 		bool m_active = true; // 是否启用（失活对象不渲染/不更新行为/UI/物理，随父链级联）
 		Scene* m_scene = nullptr; // 所在 Scene 指针
-		std::unordered_map<std::type_index, std::unique_ptr<Component>> m_components; // 挂载的组件
+		std::unordered_map<uint32_t, std::unique_ptr<Component>> m_components; // 挂载的组件（键 = 稳定 typeId）
 		bool m_needDestroy = false; // 是否需要销毁（由 Scene 负责销毁）
 
 		GameObject* m_parent = nullptr; // 父物体（裸指针，所有权归 Scene）

@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_Animator() {
-    Shit::ReflectType("Animator", sizeof(Animator))
+    Shit::ReflectType("Animator", sizeof(Animator), "Shit::Animator")
         .Base("Behavior")
         .Field("m_animatorData",
             &Shit::Animator::m_animatorData, "std::string")

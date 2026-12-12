@@ -72,7 +72,7 @@ private:
 	/// 纹理不可用时退化为 {0,0,0,0}
 	Rect fullTextureRect() const;
 
-		SHIT_META(({.displayName = "Texture Path", .tooltip = "纹理文件路径（持久化；反序列化后自动重载）"}))
+		SHIT_META(({.displayName = "Texture Path", .tooltip = "纹理文件路径（持久化；反序列化后自动重载）", .assetType = AssetType::Texture}))
 		std::string m_texturePath; ///< 纹理路径（序列化用；m_sprite 因 readOnly 不入档）
 		SHIT_META(({.displayName = "Sprite Data", .readOnly = true}))
 		Sprite m_sprite; ///< 描述"画什么"的数据

@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UIRendererComponent() {
-    Shit::ReflectType("UIRendererComponent", sizeof(UIRendererComponent))
+    Shit::ReflectType("UIRendererComponent", sizeof(UIRendererComponent), "Shit::UIRendererComponent")
         .Base("Component")
         .Field("m_zIndex",
             &Shit::UIRendererComponent::m_zIndex, "int")

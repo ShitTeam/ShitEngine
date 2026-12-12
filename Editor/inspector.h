@@ -1,6 +1,8 @@
 #ifndef INSPECTOR_H
 #define INSPECTOR_H
 
+#include "fieldwidgets.h"
+
 #include <ShitEngine/Scene/Scene.h>
 
 #include <QString>
@@ -36,7 +38,14 @@ struct PropertyInfo;
 
 /// 右侧属性检查器：反射选中对象的组件字段，生成可编辑控件。
 /// TypeRegistry 查询字段元数据（displayName/range/step/readOnly），
-/// 编辑通过 GetFieldPtr 就地写回组件；refresh() 每帧从引擎回读，实时同步。
+/// 读写一律走 `FieldInfo::ReadValue` / `WriteValue`（Phase 1.5），按 `FieldKind`
+/// 分派控件；refresh() 每帧从引擎回读，实时同步。
+///
+/// 为什么不用 `GetFieldPtr` + 强转：托管组件的字段值不在 C++ 对象内存里，
+/// 走统一访问器后同一套控件对原生/托管字段都成立，不需要第二份检查器。
+///
+/// Phase 1.8：控件分派从硬编码 switch 改为**运行时注册表**（见 fieldwidgets.h）。
+/// 检查器不再认识具体 `FieldKind`——加新类型只是注册一个工厂，本文件一行不改。
 class Inspector : public QWidget
 {
     Q_OBJECT
@@ -101,14 +110,12 @@ private:
     void applyFilter();            ///< 组件/字段搜索过滤（P34，按组件行区间显隐）
 
 private:
-    /// 为单个字段生成一行编辑控件
-    void addFieldRow(const Shit::FieldInfo &field, Shit::Component *obj);
+    /// 为单个字段生成一行编辑控件（按 FieldKind 查注册表；组件页与系统页共用）
+    void addFieldRow(const Shit::FieldInfo &field, const FieldHost &host, QFormLayout *form,
+                     std::vector<std::function<void()>> &readbacks);
 
-    /// 为属性生成一行编辑控件（通过 getter/setter 读写）
+    /// 为属性生成一行编辑控件（把 getter/setter 包成 FieldInfo 代理，复用同一编辑器）
     void addPropertyRow(const Shit::PropertyInfo &prop, Shit::Component *obj);
-
-    /// 只读字段/未知类型的字符串展示
-    QString fieldToString(const Shit::FieldInfo &field, Shit::Component *obj) const;
 
     /// 底部"Add Component"按钮点击：弹出组件选择菜单
     void showAddComponentMenu();
@@ -156,7 +163,6 @@ private:
     void removeSystemFromScene(const std::string &typeName);  ///< 从场景移除系统
     void setSystemPriority(const std::string &typeName, int priority);  ///< 调整系统优先级
     void addSystemFieldRow(const Shit::FieldInfo &field, Shit::System *sys);  ///< 系统字段编辑行
-
     Shit::Scene *m_scene = nullptr;      ///< 当前场景（供系统面板使用）
     std::string m_systemsSignature;      ///< 系统列表签名（用于检测变化）
     QWidget *m_scenePanel = nullptr;     ///< 场景系统面板容器

@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_RigidBody2D() {
-    Shit::ReflectType("RigidBody2D", sizeof(RigidBody2D))
+    Shit::ReflectType("RigidBody2D", sizeof(RigidBody2D), "Shit::RigidBody2D")
         .Base("Component")
         .Field("m_type",
             &Shit::RigidBody2D::m_type, "Type")

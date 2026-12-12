@@ -53,6 +53,13 @@ virtual void onCreate() {}   // 组件创建时（有 owner，但可能尚未挂
 		GameObject* getOwner() const { return m_owner; }
 		bool isRegistered() const { return m_isRegistered; }
 
+		/// @brief 组件的稳定类型 ID（Phase 1.2：跨语言身份，C# 组件同样适用）
+		///
+		/// 由 GameObject 在挂载时写入（见 `setTypeId`）。未挂载时为 0。
+		/// 与 `typeid(*this)` 的区别：这是**与语言无关的稳定数字**，不受编译器
+		/// RTTI 布局影响，也不依赖类型是否已注册进反射表。
+		uint32_t getTypeId() const { return m_typeId; }
+
 		/// @brief 组件持久 ID（随 .scene 序列化，是 ComponentRef<T> 引用字段的寻址依据）
 		uint64_t getUuid() const { return m_uuid; }
 		/// @brief 直接设置组件 ID（仅引擎反序列化/索引维护使用；正常流程由构造函数随机分配）
@@ -61,6 +68,8 @@ virtual void onCreate() {}   // 组件创建时（有 owner，但可能尚未挂
 	private:
 		// 只允许 GameObject 设置
 		inline void setOwner(GameObject* owner) { m_owner = owner; }
+		/// @brief 由 GameObject 在挂载时写入稳定类型 ID（幂等：已赋值则不再改）
+		inline void setTypeId(uint32_t typeId) { m_typeId = typeId; }
 
 	protected:
 		// 内部：仅 System 通过 resetComponent 调用，用于系统注销后重置注册状态，
@@ -74,5 +83,7 @@ virtual void onCreate() {}   // 组件创建时（有 owner，但可能尚未挂
 		bool m_isRegistered = false;
 		SHIT_META(Disable)
 		uint64_t m_uuid = 0; ///< 持久 ID（构造时随机分配；0 仅在序列化前尚未赋值时短暂存在）
+		SHIT_META(Disable)
+		uint32_t m_typeId = 0; ///< 稳定类型 ID（挂载时由 GameObject 写入；见 TypeRegistry::typeIdOf）
 	};
 }

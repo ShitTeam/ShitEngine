@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UITransform() {
-    Shit::ReflectType("UITransform", sizeof(UITransform))
+    Shit::ReflectType("UITransform", sizeof(UITransform), "Shit::UITransform")
         .Base("Component")
         .Field("m_anchorMin",
             &Shit::UITransform::m_anchorMin, "Vector2")

@@ -608,6 +608,15 @@ bool MainWindow::openScenePath(const QString &path)
             return false;
         }
 
+        // 版本校验也必须前置于清场：高版本文件（如新引擎写的容器编码）旧引擎读不懂，
+        // 静默部分解析 → 用户保存后即丢数据。此处拒绝，场景保持原样。
+        if (std::string verr; !Shit::SceneSerializer::checkVersion(doc, &verr)) {
+            m_log->appendMessage(tr("打开场景失败：%1\n%2")
+                                     .arg(QString::fromStdString(verr), path), Qt::red);
+            statusBar()->showMessage(tr("场景版本不兼容，未打开"), 8000);
+            return false;
+        }
+
         backup = Shit::SceneSerializer::toJson(scene);
 
         // 先清掉指向旧对象的选中态（对象即将销毁），再清场

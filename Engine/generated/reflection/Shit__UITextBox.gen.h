@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UITextBox() {
-    Shit::ReflectType("UITextBox", sizeof(UITextBox))
+    Shit::ReflectType("UITextBox", sizeof(UITextBox), "Shit::UITextBox")
         .Base("UITextInput")
         .Field("m_characterLimit",
             &Shit::UITextBox::m_characterLimit, "size_t")

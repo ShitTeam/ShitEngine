@@ -24,17 +24,21 @@ namespace Shit {
 
 	Component* GameObject::addComponentInstance(Component* component) {
 		if (!component) return nullptr;
-		auto type_index = std::type_index(typeid(*component));
+
+		// Phase 1.2: 键改用稳定 typeId（跨语言身份），不再用 typeid 的 RTTI 地址。
+		// TypeIdOf(type_index) 对未注册类型也会惰性分配 ID，不会塌成 0。
+		const uint32_t typeId = TypeRegistry::TypeIdOf(std::type_index(typeid(*component)));
 
 		// 已存在同类型：丢弃传入实例，返回已有的
-		if (auto it = m_components.find(type_index); it != m_components.end()) {
+		if (auto it = m_components.find(typeId); it != m_components.end()) {
 			ST_CORE_WARN("GameObject : {} 已存在组件 {}，丢弃传入实例", m_name, typeid(*component).name());
 			delete component;
 			return it->second.get();
 		}
 
 		component->setOwner(this);
-		m_components[type_index] = std::unique_ptr<Component>(component);
+		component->setTypeId(typeId);
+		m_components[typeId] = std::unique_ptr<Component>(component);
 		if (m_scene) m_scene->bumpGeneration();   // 组件结构变更：通知场景代数递增
 
 		// 捕获回调可能用到的数据：回调内可能销毁 owner（this），之后不能再触碰 this
@@ -48,7 +52,7 @@ namespace Shit {
 		// onCreate 回调可能 removeComponent 移除本组件（owner 未销毁时 lifetime 检查不生效），
 		// 先确认组件仍归属本对象，避免后续 isRegistered/onAttach 解引用已析构实例
 		{
-			auto it = m_components.find(type_index);
+			auto it = m_components.find(typeId);
 			if (it == m_components.end() || it->second.get() != component) return nullptr;
 		}
 
@@ -61,7 +65,7 @@ namespace Shit {
 		// P20: 组件 UUID 入场景索引（引用字段寻址；幂等）
 		// 防御：onCreate/onAttach 回调可能已移除本组件（实例已析构），确认仍归属再索引
 		if (scene) {
-			auto it = m_components.find(type_index);
+			auto it = m_components.find(typeId);
 			if (it != m_components.end() && it->second.get() == component) {
 				scene->indexComponentUuid(component);
 			}

@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_AnimationComponent() {
-    Shit::ReflectType("AnimationComponent", sizeof(AnimationComponent))
+    Shit::ReflectType("AnimationComponent", sizeof(AnimationComponent), "Shit::AnimationComponent")
         .Base("Behavior")
         .Field("m_clipsData",
             &Shit::AnimationComponent::m_clipsData, "std::string")

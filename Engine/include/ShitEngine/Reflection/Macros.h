@@ -86,7 +86,15 @@
 #define SHIT_REFLECT(Mode) SHIT_DETAIL_ANNOTATE("shit-reflection:" #Mode)
 
 // ── 类内 friend 授权（必须保留） ───────────────────
-#define SHIT_REFLECT_BODY(Type) friend bool Register_##Type();
+//
+// 第二个 `ShitReflectTag` 是 Phase 1.6 加的类型探针：`FieldKindOf<T>()` 需要在
+// **编译期**判断「某个类类型是否带反射注解」，以便把 `vector<AnimatorState>`
+// 识别为 Container 而不是 Unknown。注解（annotate）是属性，编译期看不见，
+// 但 hidden friend（只能经 ADL 找到）可以作为"该类型声明了反射"的编译期标记：
+// 找到 ⇔ 用了 SHIT_REFLECT_BODY。于是扫描器一行不改、`.gen.h` 形态不变。
+#define SHIT_REFLECT_BODY(Type) \
+    friend bool Register_##Type(); \
+    friend void ShitReflectTag(Type*) {}
 
 // ── 枚举反射 ──────────────────────────────────────
 #define SHIT_ENUM(Type) SHIT_DETAIL_ANNOTATE("shit-enum:" #Type)

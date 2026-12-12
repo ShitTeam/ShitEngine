@@ -62,6 +62,41 @@ jobs:
             exit 1
           fi
 
+  # ── 单元测试（doctest + ctest）──
+  # 独立 job，Linux + 无 Qt + headless：最快拿到红绿反馈，且不依赖 GPU/声卡。
+  # 测试只覆盖引擎的「非图形部分」（反射/序列化/对象模型/固定步/路径解析），
+  # 因此不需要 X11 或窗口系统；SDL 仍需编译（引擎链接它），故装最小开发库。
+  test:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake g++ \
+            libgl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libxss-dev libxtst-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libwayland-dev
+
+      - name: Configure (tests only)
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TOOLS=OFF
+          -DBUILD_EDITOR=OFF
+          -DBUILD_RUNTIME=OFF
+          -DBUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
   # ── Windows (MSVC) ──
   build-windows:
     runs-on: windows-2025
@@ -94,6 +129,9 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
 
       - name: Package SDK
         run: cmake --install build --prefix sdk
@@ -154,6 +192,9 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
 
       - name: Package SDK
         run: cmake --install build --prefix sdk
@@ -225,6 +266,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
       - name: Package SDK
         run: cmake --install build --prefix ${{ github.workspace }}/sdk
 
@@ -278,6 +322,9 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
 
       - name: Package SDK
         run: cmake --install build --prefix ${{ github.workspace }}/sdk

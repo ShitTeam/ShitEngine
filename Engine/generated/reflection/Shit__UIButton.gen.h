@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UIButton() {
-    Shit::ReflectType("UIButton", sizeof(UIButton))
+    Shit::ReflectType("UIButton", sizeof(UIButton), "Shit::UIButton")
         .Base("UIRendererComponent")
         .Field("m_interactable",
             &Shit::UIButton::m_interactable, "bool")

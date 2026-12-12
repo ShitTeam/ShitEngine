@@ -76,13 +76,12 @@ CXChildVisitResult Scanner::findReflectedTypes(CXCursor cursor, CXCursor,
                 BaseCtx bctx;
                 clang_visitChildren(cursor, findBase, &bctx);
                 type.baseName = bctx.name;
-                // 剥离基类名的命名空间前缀（如 "Shit::Component" → "Component"），
-                // 使 TypeRegistry::Get(baseName) 能匹配，支持跨命名空间继承
-                if (!type.baseName.empty()) {
-                    auto pos = type.baseName.rfind("::");
-                    if (pos != std::string::npos)
-                        type.baseName = type.baseName.substr(pos + 2);
-                }
+                // Phase 1.1：**保留**基类的命名空间限定名（如 "Shit::Component"），
+                // 不再剥离前缀。TypeRegistry::Get 先查限定名索引、再回退裸名索引，
+                // 因此：
+                //   - "Shit::Component"      → 命中限定名（精确，跨命名空间同名不串线）
+                //   - "Component"（同命名空间）→ 命中裸名兜底（libClang 有时给非限定名）
+                // 旧行为是主动剥离前缀，导致两个命名空间下同名基类只能解析到"先注册的那个"。
 
                 // 检测 SHIT_REFLECT(Type) → friend bool Register_Type() 是否存在。
                 // 存在则用成员指针取 offset（ABI 安全），否则回退到 libclang 数值 offset。

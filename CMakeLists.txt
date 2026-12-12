@@ -63,6 +63,15 @@ if(BUILD_EDITOR)
     endif()
 endif()
 
+# 单元测试（doctest + ctest）
+# 默认 ON：测试是纯本地构建产物，不进入 SDK 打包，对下游零影响；
+# CI 只需 `ctest --test-dir <build>` 即可。用 -DBUILD_TESTS=OFF 可关闭。
+option(BUILD_TESTS "构建单元测试（doctest + ctest）" ON)
+if(BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(Tests)
+endif()
+
 # ── 反射扫描伞形目标（须在 Engine 之后，reflect-engine 已创建）──
 if(BUILD_TOOLS)
     set(_REFLECT_DEPS "")

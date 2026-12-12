@@ -133,5 +133,33 @@
             "displayName": "macOS x64 Release",
             "configurePreset": "macos-release"
         }
+    ],
+    "testPresets": [
+        {
+            "name": "x64-debug",
+            "displayName": "x64 Debug Tests",
+            "configurePreset": "x64-debug",
+            "configuration": "Debug",
+            "output": { "outputOnFailure": true }
+        },
+        {
+            "name": "x64-release",
+            "displayName": "x64 Release Tests",
+            "configurePreset": "x64-release",
+            "configuration": "Release",
+            "output": { "outputOnFailure": true }
+        },
+        {
+            "name": "linux-release",
+            "displayName": "Linux Release Tests",
+            "configurePreset": "linux-release",
+            "output": { "outputOnFailure": true }
+        },
+        {
+            "name": "macos-release",
+            "displayName": "macOS Release Tests",
+            "configurePreset": "macos-release",
+            "output": { "outputOnFailure": true }
+        }
     ]
 }

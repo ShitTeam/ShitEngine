@@ -19,6 +19,8 @@ set(PROJECT_SOURCES
         mainwindow.ui
         assetpaths.cpp
         assetpaths.h
+        fieldwidgets.cpp
+        fieldwidgets.h
         pathfieldwidget.cpp
         pathfieldwidget.h
         viewport.cpp

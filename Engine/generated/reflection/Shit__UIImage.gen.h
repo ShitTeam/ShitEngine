@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UIImage() {
-    Shit::ReflectType("UIImage", sizeof(UIImage))
+    Shit::ReflectType("UIImage", sizeof(UIImage), "Shit::UIImage")
         .Base("UIRendererComponent")
         .Field("m_sprite",
             &Shit::UIImage::m_sprite, "Sprite")
