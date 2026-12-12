@@ -204,9 +204,14 @@ namespace Shit {
 		static FieldValue MakeContainer(std::vector<FieldValue> items) {
 			FieldValue r; r.kind = FieldKind::Container; r.elements = std::move(items); return r;
 		}
-		static FieldValue MakeStruct(std::vector<StructField> fields) {
-			FieldValue r; r.kind = FieldKind::Struct; r.members = std::move(fields); return r;
-		}
+		/// @brief 构造一个 `Struct` 值
+		/// 定义在 `StructField` 之后（见文件末尾附近）——此处它还不完整。
+		/// **不能**把函数体写在这里：`r.members = std::move(fields)` 是对
+		/// `std::vector<StructField>` 的移动赋值，libc++ 会在其 `__move_assign`
+		/// 里实例化 `size()`（需要 `difference_type`，即需要完整元素类型），
+		/// 于是报 `arithmetic on a pointer to an incomplete type`。
+		/// libstdc++（MinGW/Linux）与 MSVC 恰好不走那条分支，所以只有 macOS 红。
+		static FieldValue MakeStruct(std::vector<StructField> fields);
 		/// @brief 取名为 `name` 的结构体成员（找不到返回 nullptr）
 		/// 定义在 `StructField` 之后（见文件末尾附近）——此处它还不完整。
 		const FieldValue* member(std::string_view name) const;
@@ -259,6 +264,11 @@ namespace Shit {
 			if (m.name == name) return &m.value;
 		}
 		return nullptr;
+	}
+
+	/// @brief `FieldValue::MakeStruct` 的定义（此处 `StructField` 已完整）
+	inline FieldValue FieldValue::MakeStruct(std::vector<StructField> fields) {
+		FieldValue r; r.kind = FieldKind::Struct; r.members = std::move(fields); return r;
 	}
 
 	// ═══════════════════════════════════════════════════════════

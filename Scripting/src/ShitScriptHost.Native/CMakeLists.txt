@@ -107,11 +107,24 @@ endif()
 set(_MANAGED_PROJ "${CMAKE_CURRENT_SOURCE_DIR}/../ShitScriptHost.Managed/ShitScriptHost.Managed.csproj")
 set(_MANAGED_OUT "${CMAKE_BINARY_DIR}/bin")
 
+# 显式 `-o` 指定托管产物落点，**不要猜** `bin/<Config>/net10.0`。
+# 踩过的坑：ShitScriptHost.Managed 带 `EnableDynamicLoading=true`，
+# SDK 会按 RID 决定输出子目录（本机同时存在 `bin/Release/net10.0` 与
+# `bin/x64/Release/net10.0`），而 `dotnet build` 对"已是最新"的工程可能
+# 什么都不写。结果是本地恰好命中、CI 上 copy_directory 报
+#   Error copying directory ... The system cannot find the path specified.
+# 而前一行 `dotnet build` 明明打印了 "Build succeeded / 0 Error(s)" ——
+# 一个典型的「成功日志 + 失败路径」。用具名输出目录消除这个不确定性。
+set(_MANAGED_ARTIFACTS "${CMAKE_CURRENT_BINARY_DIR}/managed-out")
+file(MAKE_DIRECTORY "${_MANAGED_ARTIFACTS}")
+
 add_custom_command(TARGET ShitScriptHost POST_BUILD
     COMMAND "${DOTNET_EXECUTABLE}" build "${_MANAGED_PROJ}"
-            -c $<IF:$<CONFIG:Debug>,Debug,Release> --nologo -v quiet
+            -c $<IF:$<CONFIG:Debug>,Debug,Release>
+            --nologo -v quiet
+            -o "${_MANAGED_ARTIFACTS}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/../ShitScriptHost.Managed/bin/$<IF:$<CONFIG:Debug>,Debug,Release>/net10.0"
+            "${_MANAGED_ARTIFACTS}"
             "${_MANAGED_OUT}"
     COMMENT "构建 C# 脚本宿主托管程序集并拷到 bin/"
 )

@@ -126,13 +126,20 @@ if(TARGET ShitScriptHost)
     add_dependencies(ShitScriptHostE2E ShitScriptHost)
 
     # 示例脚本程序集：构建并拷到 bin/（端到端测试的输入）
+    # 与 Scripting/src/ShitScriptHost.Native/CMakeLists.txt 同样的理由：
+    # 用显式 `-o` 指定输出目录，不猜 `bin/<Config>/net10.0`
+    # （SDK 会按 RID 决定子目录，且增量构建可能不写任何文件）。
     set(_SAMPLE_PROJ "${CMAKE_SOURCE_DIR}/Scripting/samples/SampleScripts/SampleScripts.csproj")
     if(EXISTS "${_SAMPLE_PROJ}")
+        set(_SAMPLE_ARTIFACTS "${CMAKE_CURRENT_BINARY_DIR}/sample-scripts-out")
+        file(MAKE_DIRECTORY "${_SAMPLE_ARTIFACTS}")
         add_custom_command(TARGET ShitScriptHostE2E POST_BUILD
             COMMAND "${DOTNET_EXECUTABLE}" build "${_SAMPLE_PROJ}"
-                    -c $<IF:$<CONFIG:Debug>,Debug,Release> --nologo -v quiet
+                    -c $<IF:$<CONFIG:Debug>,Debug,Release>
+                    --nologo -v quiet
+                    -o "${_SAMPLE_ARTIFACTS}"
             COMMAND ${CMAKE_COMMAND} -E copy_directory
-                    "${CMAKE_SOURCE_DIR}/Scripting/samples/SampleScripts/bin/$<IF:$<CONFIG:Debug>,Debug,Release>/net10.0"
+                    "${_SAMPLE_ARTIFACTS}"
                     "${CMAKE_BINARY_DIR}/bin"
             COMMENT "构建示例脚本程序集（端到端测试用）"
         )
