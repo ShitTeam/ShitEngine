@@ -398,14 +398,34 @@ typedef struct ShitApiTable {
 
 ### Phase 3 · 托管宿主 + 最小可用 C#（3–4 周）
 
-| # | 动作 | 验收 |
-|---|------|------|
-| 3.1 | `ShitScriptHost.dll`：hostfxr 初始化、程序集加载、导出 ABI v2 的 4 个函数、异常 → `ST_CORE_ERROR` 回传 | 能被现有 `PluginManager` 当插件加载 |
-| 3.2 | `ManagedComponent`（`Behavior` 子类 + `GCHandle`）+ `ScriptTypeRegistry`（托管类型 → `TypeInfo`，字段走 accessor） | `Add Component` 菜单出现 C# 类型 |
-| 3.3 | `ShitEngine.Scripting.dll`：`ScriptBehaviour` 基类、`onStart/onUpdate/onFixedUpdate/onCollision*`、`[Export]`、`GetComponent<T>()`/`Instantiate`/`Destroy` 托管包装 | 见下 |
-| 3.4 | 编辑器：`.csproj` 模板 + `ScriptBuilder` 分流（`detectToolchain` 加 `dotnet` 分支，`scriptbuilder.cpp:20-30`）+ `Project` 脚本类型字段 + `.cs` 资产图标 | `Ctrl+B` 编译 C# |
-| 3.5 | 热重载：collectible `AssemblyLoadContext` 卸载 + 场景快照恢复（复用 `preview.cpp:199-272` 的流程骨架） | 改代码 → 场景对象位置不丢 |
-| 3.6 | 导出：`gameexporter` 加「程序集 + .NET 运行时」装配；`collectSdkBinaries`（`gameexporter.cpp:58-89`）扩展 | 导出包双击可跑 |
+> **进度（3.3 已完成）**：`Scripting/` 下已交付托管侧 SDK（`ShitEngine.Scripting`，`net10.0`），
+> 含 `ScriptBehaviour` 全部生命周期钩子、`[Export]` / `[ScriptComponent]` / `[NativeComponent]`
+> 特性、`ExportScanner`（`[Export]` → 可直接填 `TypeInfo` 的描述数据）、
+> `GameObject`/`Component`/`Transform`/`ComponentRef<T>`/`Scene`/`Time`/`Input`/`Debug`
+> 托管包装、`ScriptDispatcher`（异常隔离 + 连续失败熔断），以及 109 个 xunit 用例
+> （含 `FieldKind`/`AssetType`/`KeyCode` 数值与 `Vector2`/`Color`/`Rect` 布局的跨语言契约断言）。
+> **当前无一处 P/Invoke**——跨语言边界的全部不确定性被关在 `Runtime/Backends.cs` 的四个接口里，
+> 等 2.1–2.3 的 C ABI 到位后只需实现这四个接口，上层门面与脚本 API 一行不改。
+> 代码规范与全部命名决策理由见 `Scripting/CONVENTIONS.md`。
+
+| # | 动作 | 验收 | 状态 |
+|---|------|------|------|
+| 3.1 | `ShitScriptHost.dll`：hostfxr 初始化、程序集加载、导出 ABI v2 的 4 个函数、异常 → `ST_CORE_ERROR` 回传 | 能被现有 `PluginManager` 当插件加载 | ⬜ 待做 |
+| 3.2 | `ManagedComponent`（`Behavior` 子类 + `GCHandle`）+ `ScriptTypeRegistry`（托管类型 → `TypeInfo`，字段走 accessor） | `Add Component` 菜单出现 C# 类型 | ⬜ 待做（输入侧 `ExportScanner` 已就绪） |
+| 3.3 | `ShitEngine.Scripting.dll`：`ScriptBehaviour` 基类、`OnStart/OnUpdate/OnFixedUpdate/OnCollision*`、`[Export]`、`GetComponent<T>()`/`Instantiate`/`Destroy` 托管包装 | 见下 | ✅ **完成**：`Scripting/`（109 用例绿，零警告） |
+| 3.4 | 编辑器：`.csproj` 模板 + `ScriptBuilder` 分流（`detectToolchain` 加 `dotnet` 分支，`scriptbuilder.cpp:20-30`）+ `Project` 脚本类型字段 + `.cs` 资产图标 | `Ctrl+B` 编译 C# | ⬜ 待做 |
+| 3.5 | 热重载：collectible `AssemblyLoadContext` 卸载 + 场景快照恢复（复用 `preview.cpp:199-272` 的流程骨架） | 改代码 → 场景对象位置不丢 | ⬜ 待做 |
+| 3.6 | 导出：`gameexporter` 加「程序集 + .NET 运行时」装配；`collectSdkBinaries`（`gameexporter.cpp:58-89`）扩展 | 导出包双击可跑 | ⬜ 待做 |
+
+**注（3.3 实际落地时的两处细化）**：
+
+1. **钩子名定为 `OnStart` / `OnUpdate` / `OnFixedUpdate` / `OnCollisionEnter|Stay|Exit`。**
+   本节原文写的是小写 `onStart/onUpdate/...`；实现时确定为 **PascalCase**——C# 的公开成员
+   必须是 PascalCase（这是 C# 语言惯例里唯一没有争议的一条），而**语义与调用时机与 C++
+   一字不改**，跨语言只改大小写。理由见 `Scripting/CONVENTIONS.md` §4。
+2. **`Instantiate` 退到 3.4 之后再补。** 3.3 交付的是 `Scene.CreateGameObject` /
+   `GameObject.Destroy` / `AddComponent<T>` / `GetComponent<T>`；`Instantiate(prefab)` 需要
+   先有 3.4 的脚本工程与 `.prefab` 资产路径约定，提前做会得到一个没有调用者的 API。
 
 **C# 字段标记的命名决策：用 `[Export]`，不用 `[SerializeField]`**
 
@@ -425,11 +445,21 @@ public float Speed { get; set; }        // 属性与字段都支持——C# 侧�
 ```
 
 - **字段与属性都支持**：`FieldInfo::read/write` 的 accessor 本来就是委托，C# 属性天然对应 getter/setter，只支持字段会逼用户写公开字段。
-- **命名参数与 `FieldMeta` 一一对应**：`DisplayName` / `Tooltip` / `Min`+`Max`（→ `RangeMeta`）/ `Step` / `Category`（→ `Group`）/ `ReadOnly` / `SerializeAlways` / `Unit`。
+- **命名参数与 `FieldMeta` 一一对应**：`DisplayName` / `Tooltip` / `Min`+`Max`（→ `RangeMeta`）/ `Step` / `Group`（→ `FieldMeta::category`）/ `ReadOnly` / `SerializeAlways` / `Unit` / `AssetType`（→ `FieldMeta::assetType`，1.7）。
 - **命名冲突已核实无风险**：`SHIT_EXPORTS`（`Core.h:6`）是 C++ 编译宏、`ExportDialog`/`GameExportOptions`/`exportGame` 是 Editor 的 Qt 代码，与 `ShitEngine.Scripting.dll` 里的 C# 特性跨语言、跨程序集、跨命名空间，零交集。唯一理论风险是 .NET MEF 的 `System.ComponentModel.Composition.ExportAttribute` 造成 `using` 二义性，游戏项目不会引入 MEF，可忽略。
 
+**上线后的实际签名（3.3 落地，与上文规划的差异见下表）**：
+
+| 规划里写的 | 实际实现 | 原因 |
+|------------|----------|------|
+| `Category` | **`Group`** | 目标是让 C# 参数名与 C++ `FieldMeta` 的**概念**对齐（`category` 字段），而 `Category` 在编辑器语境里更像「组件分类」（`[ScriptComponent(Category=...)]` 用了这个名字），两个概念分给两个特性、不重名 |
+| `onStart` / `onUpdate` / `onFixedUpdate` / `onCollision*` | **`OnStart` / `OnUpdate` / `OnFixedUpdate` / `OnCollisionEnter|Stay|Exit`** | C# 公开成员必须 PascalCase（唯一无争议的惯例）；**语义与调用时机与 C++ 一字不改** |
+| `Instantiate` | 推到 3.4 之后 | 需要先有脚本工程与 `.prefab` 资产路径约定；提前做会得到一个没有调用者的 API |
+| — | **新增 `[ScriptComponent]`** | 类型级标记（对应 C++ 的 `SHIT_REFLECT` + `SHIT_REFLECT_BODY` 组合）：声明「我是可注册的组件类型」，与成员级的 `[Export]` 分工 |
+| — | **新增 `[NativeComponent("CameraComponent")]`** | 托管包装类 ↔ 引擎组件的映射必须**显式声明**，不能靠同名约定：`Camera`↔`CameraComponent` 猜不出来，而 `SpriteRenderer`↔`SpriteRenderer` **恰好猜中比猜错更危险**（改个类名就静默失效） |
+
 **Phase 3 唯一验收标准（Unity 等价物）**：
-> 在编辑器里新建 `Player.cs` → 写好 `onUpdate` 左右移动 → 挂到对象上 → **检查器的「速度」字段可编辑** → 播放态按 A/D 移动 → 保存场景 / 重开场景字段不丢 → 改 `Player.cs` 按 `Ctrl+B` 热重载，**场景里的对象位置与已改字段不变** → 导出绿色包双击运行结果一致。
+> 在编辑器里新建 `Player.cs` → 写好 `OnUpdate` 左右移动 → 挂到对象上 → **检查器的「速度」字段可编辑** → 播放态按 A/D 移动 → 保存场景 / 重开场景字段不丢 → 改 `Player.cs` 按 `Ctrl+B` 热重载，**场景里的对象位置与已改字段不变** → 导出绿色包双击运行结果一致。
 
 这一条走通 = 你的引擎在**工作流层面**就是「Unity 式」了，剩下的都是加功能。
 
@@ -461,6 +491,7 @@ public float Speed { get; set; }        // 属性与字段都支持——C# 侧�
 |------|------|---------------|
 | `AUDIT.md` | **缺陷清单**（按严重度分级的具体 BUG） | 本文档引用它的编号（S3/S5/S7/S8 等），但不重复列举 |
 | `Editor/ROADMAP.md` | **编辑器功能路线**（P1–P34 的功能清单） | 本文档的 Phase 3.4 会插入编辑器任务，其余正交 |
+| `Scripting/CONVENTIONS.md` | **托管侧代码规范**（C# 命名/生命周期钩子/序列化标记的全部决策理由 + 与 Unity/Godot 的差异表） | Phase 3.3 的配套文档；本文档 §Phase 3 只写「为什么这么定」，细节在那边 |
 | `ARCHITECTURE_ROADMAP.md`（本文） | **架构演进路线**（为 C# 铺路的结构性改动） | 前两者的前置/并行项 |
 
 ---
@@ -477,10 +508,11 @@ public float Speed { get; set; }        // 属性与字段都支持——C# 侧�
 
 | 风险 | 影响 | 缓解 |
 |------|------|------|
-| **GC 停顿** | 托管堆分配触发 GC 时帧时间抖动 | 热路径（`onUpdate` 每帧）避免装箱/闭包；`FieldValue` 用值语义（`std::string` 除外，但它不在每帧路径上） |
+| **GC 停顿** | 托管堆分配触发 GC 时帧时间抖动 | 热路径（`OnUpdate` 每帧）避免装箱/闭包；`FieldValue` 在 C++ 侧是值语义（`std::string` 除外，但它不在每帧路径上） |
 | **托管/原生对象生命周期错配** | C# 对象被 GC 回收而原生组件还在引用 → UAF | `ManagedComponent` 用 `GCHandle.Alloc(..., GCHandleType.Normal)` 强引用，`onDestroy` 里 `Free()`；**绝不**用 `Weak` |
 | **ALC 卸载不彻底** | 热重载几次后内存持续增长（旧 ALC 无法回收） | collectible ALC + 卸载前清空所有静态引用；用 `dotnet-counters` 验证 ALC 数量 |
-| **跨线程调用** | 引擎是单线程的，托管 `async`/`Task` 会破这个假设 | 宿主入口线程断言；`ScriptBehaviour` 不暴露任何 `async` API |
-| **异常穿透** | C# 异常跨 P/Invoke 边界 = 进程崩溃 | 所有托管回调入口 try/catch → `ST_CORE_ERROR`，绝不外泄 |
+| **跨线程调用** | 引擎是单线程的，托管 `async`/`Task` 会破这个假设 | 宿主入口线程断言；`ScriptBehaviour` 不暴露任何 `async` API（3.3 已落实：`Scripting/` 里零 `async`/`Task`/`Thread`） |
+| **异常穿透** | C# 异常跨 P/Invoke 边界 = 进程崩溃 | 所有托管回调入口 try/catch → `ST_CORE_ERROR`，绝不外泄（3.3 已落实：`ScriptDispatcher.Invoke` 是唯一入口，且带连续失败熔断——否则必崩脚本会每帧刷一条堆栈，磁盘几小时就满、真实第一条错误被淹没） |
+| **静默串类型** | `FieldKind` 枚举在两边数值不同步 → 检查器显示错控件、序列化按错宽度读写（**无任何编译错误可依赖**） | `CrossLanguageContractTests` 逐个写死 `FieldKind`/`AssetType`/`KeyCode` 的数值 + `Vector2`/`Color`/`Rect` 的 `Marshal.SizeOf` 布局断言（3.3 已落实，C++ 侧加一项而托管侧忘改时会立刻红） |
 | **调试体验** | 无法在 C# 里断点调试 | Phase 3 后期接 `vsdbg` / `netcoredbg`，或至少保证异常栈完整回传 |
 | **导出体积** | CoreCLR 自包含 ≈ +60MB | 首次导出用框架依赖（要求用户装 .NET 运行时）；NativeAOT 作为后续可选路径 |

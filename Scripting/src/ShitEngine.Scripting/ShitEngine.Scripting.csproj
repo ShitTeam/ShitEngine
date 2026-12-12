@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ShitEngine.Scripting —— 游戏脚本编程接口（托管侧 SDK）。
+
+    定位：这是**用户脚本编译时引用的那个程序集**，等价于 Unity 的
+    UnityEngine.dll / Godot 的 GodotSharp.dll。它不含引擎实现，
+    也不 host CLR——引擎通过未来的 C ABI（Phase 2）+ ShitScriptHost.dll
+    （Phase 3.1）把本程序集加载进来，并注入 IWorldBackend / ITimeSource /
+    IInputSource / ILogSink 四个后端的实现。
+
+    为什么是 netstandard 都不能用的 net10.0：CoreCLR + hostfxr 是本项目的
+    既定选择（ARCHITECTURE_ROADMAP.md 决策 D1），目标框架跟随本机 LTS。
+    不提供 netstandard2.0 目标——那会让 `record`/`init`/`required`/可空引用
+    全部退化，而托管侧唯一的优势就是能用现代 C#。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>ShitEngine.Scripting</AssemblyName>
+    <RootNamespace>ShitEngine</RootNamespace>
+
+    <!-- 引擎 API 一律 SHIT_API 式导出；托管侧对应「所有 public 都是 API」，
+         因此打开 GenerateDocumentationFile 让 IDE 直接显示 XML 注释 -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- 脚本程序集不需要被依赖方 P/Invoke，关掉平台兼容性分析噪音 -->
+    <EnablePlatformAnalyzer>false</EnablePlatformAnalyzer>
+
+    <PackageId>ShitEngine.Scripting</PackageId>
+    <Version>1.5.0</Version>
+    <Authors>ShitTeam</Authors>
+    <Description>ShitEngine 游戏脚本编程接口（C# 侧）。含 ScriptBehaviour 生命周期、[Export] 成员序列化约定、GameObject/Component/Transform/Time/Input 托管包装。</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- InternalsVisibleTo：测试工程要访问 ExportScanner 的 internal 转换函数 -->
+    <InternalsVisibleTo Include="ShitEngine.Scripting.Tests" />
+  </ItemGroup>
+
+</Project>

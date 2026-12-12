@@ -1,0 +1,14 @@
+# .NET 构建产物（Scripting/ 子树专用）
+# 根 .gitignore 的 *.dll 已覆盖二进制，但 bin/ obj/ 里的中间文件
+# （project.assets.json / *.nuget.g.props 等）不含 .dll 后缀，需单独排除。
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# 覆盖率与测试结果
+TestResults/
+*.trx
+coverage*.xml
+coverage*.json

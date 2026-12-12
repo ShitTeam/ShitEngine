@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ShitEngine.Scripting.Tests —— 托管侧单元测试。
+
+    与 C++ 侧 Tests/（doctest + ctest）的分工：
+      · C++ 侧测反射内核 / 序列化 / 固定步 / 对象模型语义；
+      · 托管侧测「跨语言契约」—— 枚举数值必须与 C++ 逐项相等、
+        FieldKind 映射必须与 FieldKindOf<T>() 一致、[Export] 扫描结果
+        必须能直接填进 TypeInfo。
+
+    这些用例的价值在于**钉住两边的一致性**：C++ 的 FieldKind 加了一项、
+    或资产类型多了一个值，托管侧的数值镜像就必须同步，否则托管宿主会
+    把「Container=15」误解释成「AssetRef=14」——静默串类型，且没有任何
+    编译错误拦得住。
+
+    离线可跑：xunit + Microsoft.NET.Test.Sdk 已在本机 NuGet 缓存中，
+    CI 若需联网见 Scripting/README.md。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>ShitEngine.Scripting.Tests</AssemblyName>
+    <RootNamespace>ShitEngine.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+
+    <!--
+      测试代码不强制 XML 注释与命名规则（与 C++ 侧 Tests/ 同样豁免）。
+
+      CA1051（不要声明可见实例字段）在这里**必须**关掉，且理由是实质性的：
+      测试夹具刻意模拟**用户脚本**的写法，而 `[Export] public int Lives;`
+      正是本 SDK 要支持的合法用法（Godot/Unity 的脚本里都这么写）。
+      SDK 自身（Scripting/src）仍然开着这条规则——那边一个公开可变字段都没有。
+    -->
+    <NoWarn>$(NoWarn);CA1707;CA1861;CA2007;CA1031;CA1051</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ShitEngine.Scripting\ShitEngine.Scripting.csproj" />
+  </ItemGroup>
+
+</Project>
