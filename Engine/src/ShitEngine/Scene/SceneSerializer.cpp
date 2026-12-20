@@ -24,9 +24,12 @@ using json = nlohmann::json;
 
 constexpr int kSceneVersion = SceneSerializer::kVersion;
 
-/// 默认三系统（init 自动注册，不落盘）
+/// 默认系统（Scene::init 自动注册的固定集合）。
+/// 它们是场景的基础设施：syncSceneSystems 不会因为文件里没列就移除它们；
+/// 落盘时**只有带反射字段的默认系统**会写入（PhysicsSystem2D 的重力/像素比例），
+/// 没有反射字段的（Behavior/Render/UI）不写，保持旧文件紧凑。
 const std::unordered_set<std::string> kDefaultSystemNames = {
-	"BehaviorSystem", "RenderSystem", "UIRenderSystem"
+	"BehaviorSystem", "PhysicsSystem2D", "RenderSystem", "UIRenderSystem"
 };
 
 /// 序列化系统实例的反射字段为 JSON 对象（字段编解码统一走 FieldCodec）
@@ -83,7 +86,7 @@ void ensureDefaultCamera(Scene* scene) {
 
 } // namespace
 
-/// 同步场景系统列表：期望 = 默认三系统 ∪ 文件列出系统；停用多余的非默认系统，注册缺失的。
+/// 同步场景系统列表：期望 = 默认系统 ∪ 文件列出系统；停用多余的非默认系统，注册缺失的。
 static void syncSceneSystems(const json& doc, Scene* scene) {
 	if (!scene) return;
 	if (!doc.is_object() || !doc.contains("systems") || !doc["systems"].is_array()) {
@@ -102,21 +105,24 @@ static void syncSceneSystems(const json& doc, Scene* scene) {
 	// 停用当前多余的非默认系统
 	for (const auto& name : scene->getRegisteredSystemTypeNames()) {
 		if (desired.count(name)) continue;
-		if (kDefaultSystemNames.count(name)) continue; // 默认三系统不操作
+		if (kDefaultSystemNames.count(name)) continue; // 默认系统不操作
 		scene->unregisterSystem(name);
 	}
 	// 立即处理移除队列：确保 hasSystem 不会返回已标记移除的系统（防字段恢复跳过）
 	scene->flushPendingSystemRemovals();
 
-	// 注册缺失的期望系统 + 恢复字段（含已注册的系统也要恢复字段）
+	// 注册缺失的期望系统 + 恢复字段（含已注册的系统也要恢复字段）。
+	// 默认系统也走这里：文件里列出的默认系统（如带自定义重力的 PhysicsSystem2D）
+	// 字段必须恢复——旧实现 `kDefaultSystemNames.count(name) → continue` 会让
+	// 这些字段在「PhysicsSystem2D 变成默认系统」后静默丢失。
 	for (const auto& entry : doc["systems"]) {
 		if (!entry.is_object()) continue;
 		const std::string name = entry.value("type", "");
-		if (name.empty() || kDefaultSystemNames.count(name)) continue;
+		if (name.empty()) continue;
 
 		System* sys = nullptr;
 		if (scene->hasSystem(name)) {
-			sys = scene->getSystem(name);  // 已注册（如自愈的 PhysicsSystem2D），复用并恢复字段
+			sys = scene->getSystem(name);  // 已注册（默认系统等），复用并恢复字段
 		} else {
 			sys = scene->registerSystem(name);  // 新注册
 		}
@@ -201,18 +207,18 @@ json SceneSerializer::toJson(Scene* scene, const std::vector<std::string>& exclu
 
 doc["objects"] = std::move(objects);
 
-		// 系统列表（排除默认三系统，为空时不写入以保持 v2 兼容）
+		// 系统列表：默认系统里没有反射字段的（Behavior/Render/UI）不落盘；
+		// 默认系统带反射字段的（PhysicsSystem2D 的重力/像素比例）必须落盘，否则
+		// 用户改过的物理设置会丢。非默认系统照旧全部落盘（即使没有字段）。
 		json systemsList = json::array();
 		for (const auto& name : scene->getRegisteredSystemTypeNames()) {
-			if (kDefaultSystemNames.count(name)) continue;
+			System* sys = scene->getSystem(name);
+			json fields = sys ? serializeSystemFields(sys) : json::object();
+			if (kDefaultSystemNames.count(name) && fields.empty()) continue;
 			json sysEntry;
 			sysEntry["type"] = name;
 			// 序列化反射字段（如 PhysicsSystem2D 的 m_gravity 等）
-			System* sys = scene->getSystem(name);
-			if (sys) {
-				json fields = serializeSystemFields(sys);
-				if (!fields.empty()) sysEntry["fields"] = fields;
-			}
+			if (!fields.empty()) sysEntry["fields"] = std::move(fields);
 			systemsList.push_back(std::move(sysEntry));
 		}
 		if (!systemsList.empty()) doc["systems"] = std::move(systemsList);
@@ -256,7 +262,8 @@ void SceneSerializer::fromJson(const json& doc, Scene* scene) {
 			return;
 		}
 
-		// 先同步系统列表（确保 PhysicsSystem2D 等系统在对象加载前已注册，自愈机制不干扰）
+		// 先同步系统列表（确保文件里列出的非默认系统/字段在对象加载前就绪；
+		// 默认系统已由 Scene::init 注册）
 		syncSceneSystems(doc, scene);
 
 		if (!doc.is_object() || !doc.contains("objects") || !doc["objects"].is_array()) {

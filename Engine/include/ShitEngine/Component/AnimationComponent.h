@@ -40,7 +40,6 @@ namespace Shit
         ~AnimationComponent() override;
 
         // --- 生命周期 ---
-        void onAttach() override;
         void onStart() override;
         void onUpdate() override;
         void onDestroy() override;

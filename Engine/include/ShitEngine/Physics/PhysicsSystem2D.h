@@ -18,8 +18,10 @@ namespace Shit {
 	 * 默认使用 b2SetLengthUnitsPerMeter(32) 以像素为长度单位，
 	 * 用户无需手动转换像素↔米。
 	 *
-	 * 使用方式：
-	 *   scene->registerSystem<Shit::PhysicsSystem2D>();
+	 * 注册：Scene::init() 的默认系统之一（Behavior / Physics / Render / UI），
+	 * 场景一创建就存在（物理世界随 init 建立）——**不需要**手动 registerSystem，
+	 * 也不由 RigidBody2D 的 onAttach 自愈注册。空场景也有物理世界，重力/像素比例
+	 * 等反射字段始终可在编辑器「场景系统」页编辑，并随 .scene 的 systems[] 往返。
 	 *
 	 * 由 Scene 固定步循环驱动（默认 60Hz）：每步 补建自愈 → b2World_Step(fixedDt)
 	 * → 同步刚体位姿到 Transform → 收集并派发本步接触事件（碰撞回调每固定步一次）。

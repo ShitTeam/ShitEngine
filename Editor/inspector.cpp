@@ -174,7 +174,7 @@ void Inspector::clear()
 void Inspector::refresh()
 {
     // 系统页刷新：比较签名，仅变化时重建。
-    // 无条件检测（不依赖未选中态）——选中对象时系统列表也会变（如播放态物理自愈注册）
+    // 无条件检测（不依赖未选中态）——选中对象时系统列表也会变（如场景加载/撤销恢复了系统字段）
     if (m_scene) {
         std::string sig;
         for (const auto& name : m_scene->getRegisteredSystemTypeNames()) {

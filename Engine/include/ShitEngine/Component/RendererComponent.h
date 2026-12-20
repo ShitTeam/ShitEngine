@@ -21,8 +21,6 @@ namespace Shit {
 		RendererComponent();
 		~RendererComponent() override = default;
 
-		void onAttach() override;
-		void onDetach() override;
 		virtual void onRender(SDL_Renderer* renderer, const CameraComponent* camera) const = 0; ///< 纯虚：子类实现绘制逻辑
 		void onDestroy() override;
 

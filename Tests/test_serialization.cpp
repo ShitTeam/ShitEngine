@@ -20,7 +20,7 @@ namespace {
 	/// 建一个「编辑器态」场景（非运行态：对象立即入容器，便于断言）
 	std::unique_ptr<Scene> makeScene(const char* name = "TestScene") {
 		auto scene = std::make_unique<Scene>(name);
-		scene->init();   // 注册默认三系统（Behavior / Render / UI）
+		scene->init();   // 注册默认系统（Behavior / Physics / Render / UI）
 		return scene;
 	}
 
@@ -446,4 +446,59 @@ TEST_CASE("serialize: 运行时实例化不复用 UUID（防跨实例引用串�
 	CHECK(ta->getUuid() != tb->getUuid());
 	CHECK(ta->getUuid() != 0);
 	CHECK(tb->getUuid() != 0);
+}
+
+// ── 系统列表落盘（默认系统里带反射字段的必须往返）────────────────────────
+
+TEST_CASE("serialize: PhysicsSystem2D 成为默认系统后其字段仍随场景往返") {
+	SHIT_TEST_ENGINE_READY();
+
+	auto scene = makeScene();
+	auto* physics = scene->getSystem<PhysicsSystem2D>();
+	REQUIRE(physics != nullptr);
+	physics->setGravity(Vector2{ 12.0f, 34.0f });   // 非默认值
+
+	json saved = SceneSerializer::toJson(scene.get());
+	REQUIRE(saved.contains("systems"));
+	const json* entry = nullptr;
+	for (const auto& s : saved["systems"]) {
+		if (s.value("type", std::string()) == "PhysicsSystem2D") { entry = &s; break; }
+	}
+	REQUIRE(entry != nullptr);
+	REQUIRE(entry->contains("fields"));
+	CHECK((*entry)["fields"]["m_gravity"][0].get<float>() == doctest::Approx(12.0f));
+	CHECK((*entry)["fields"]["m_gravity"][1].get<float>() == doctest::Approx(34.0f));
+
+	// 没有反射字段的默认系统不写进 systems（保持旧文件紧凑）
+	for (const auto& s : saved["systems"]) {
+		const std::string name = s.value("type", std::string());
+		CHECK(name != "BehaviorSystem");
+		CHECK(name != "RenderSystem");
+		CHECK(name != "UIRenderSystem");
+	}
+
+	// 载入到另一个场景：字段必须覆盖默认值（不能因为名字在默认集合里就被跳过）
+	auto fresh = makeScene("Fresh");
+	auto* freshPhysics = fresh->getSystem<PhysicsSystem2D>();
+	REQUIRE(freshPhysics != nullptr);
+	CHECK(freshPhysics->getGravity().y == doctest::Approx(320.0f));   // 载入前是默认值
+	SceneSerializer::fromJson(saved, fresh.get());
+	CHECK(freshPhysics->getGravity().x == doctest::Approx(12.0f));
+	CHECK(freshPhysics->getGravity().y == doctest::Approx(34.0f));
+
+	// save → load → save 稳定
+	CHECK(SceneSerializer::toJson(fresh.get())["systems"] == saved["systems"]);
+}
+
+TEST_CASE("serialize: 旧文件无 systems 字段时默认物理系统保留默认值") {
+	SHIT_TEST_ENGINE_READY();
+
+	json legacy = { { "version", SceneSerializer::kVersion }, { "objects", json::array() } };
+	auto fresh = makeScene("Legacy");
+	SceneSerializer::fromJson(legacy, fresh.get());
+
+	auto* physics = fresh->getSystem<PhysicsSystem2D>();
+	REQUIRE(physics != nullptr);   // init 注册的默认系统不会被无 systems 的旧文件移除
+	CHECK(physics->getGravity().y == doctest::Approx(320.0f));
+	CHECK(physics->getPixelsPerMeter() == doctest::Approx(32.0f));
 }

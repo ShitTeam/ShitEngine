@@ -23,7 +23,12 @@ namespace Shit {
 		m_worldGeneration = 0;
 	}
 
-PhysicsSystem2D::~PhysicsSystem2D() = default;
+PhysicsSystem2D::~PhysicsSystem2D() {
+	// 兜底：~Scene() 现在会调 destroy()（系统正常走 Scene::destroy → system->destroy()，
+	// 那时 m_initialized 已为 false，这里再调是 no-op）。若有人单独持有系统对象，
+	// 这里仍保证 b2World 被释放，不会泄漏 Box2D 的 128 个 world 槽位。
+	destroy();
+}
 
 		void PhysicsSystem2D::onFieldChanged(const std::string& fieldName) {
 			// 空字符串 = 所有字段已变更（反序列化后统一同步）
@@ -45,6 +50,11 @@ PhysicsSystem2D::~PhysicsSystem2D() = default;
 		def.gravity = { m_gravity.x, m_gravity.y };
 
 		b2WorldId id = b2CreateWorld(&def);
+		if (!b2World_IsValid(id)) {
+			// 槽位耗尽时 b2CreateWorld 返回 {0}；不要假装初始化成功（后续 Step 会炸）
+			ST_CORE_ERROR("[PhysicsSystem2D] 创建 Box2D 世界失败（world 槽位耗尽？）");
+			return;
+		}
 		m_worldIndex = id.index1;
 		m_worldGeneration = id.generation;
 		m_initialized = true;

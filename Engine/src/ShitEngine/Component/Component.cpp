@@ -1,6 +1,8 @@
 #include "ShitEngine/Core/pch.h"
 #include "ShitEngine/Component/Component.h"
 
+#include "ShitEngine/GameObject/GameObject.h"
+#include "ShitEngine/Scene/Scene.h"
 #include "ShitEngine/Reflection/TypeRegistry.h"
 
 #include <chrono>
@@ -30,6 +32,29 @@ uint64_t GenerateComponentUuid() {
 }
 
 Component::Component() : m_uuid(GenerateComponentUuid()) {}
+
+void Component::onAttach() {
+    // 唯一的注册入口：所有「组件 → 系统」认领都从这里广播出去。
+    // 以前每个依赖系统的组件都自己复制了同一段（Behavior / CameraComponent /
+    // RendererComponent / Joint2D / RigidBody2D / UIRendererComponent 六处），
+    // 漏改一处就是组件永久不被系统驱动。
+    //
+    // 没有任何系统认领时（如 TransformComponent）保持未注册：System::init 的补扫
+    // 在之后注册新系统时还能再次尝试认领（对应旧行为的「m_isRegistered=false 以便补挂」）。
+    m_isRegistered = false;
+    if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
+        m_isRegistered = scene->registerComponent(this);
+    }
+}
+
+void Component::onDetach() {
+    // 唯一的注销入口（与 onAttach 对称）。广播前 m_scene 仍有效；GameObject::clean /
+    // removeComponentById 都是先移除再回调、m_owner->getScene() 仍然可读。
+    if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
+        scene->unregisterComponent(this);
+    }
+    m_isRegistered = false;
+}
 
 const TypeInfo* Component::getTypeInfo() const {
     // 默认实现：按动态类型的 RTTI 查表。

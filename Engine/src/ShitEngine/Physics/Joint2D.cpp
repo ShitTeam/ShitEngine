@@ -18,30 +18,8 @@ namespace Shit {
 		Component::onCreate();
 	}
 
-	void Joint2D::onAttach() {
-		Component::onAttach();
-
-		// 广播给 Scene，由 PhysicsSystem2D 认领并创建 Box2D 关节（解耦）。
-		// 系统未注册时 registerComponent 返回 false → 自愈补注册（同 RigidBody2D 语义）。
-		if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
-			m_isRegistered = scene->registerComponent(this);
-			if (!m_isRegistered) {
-				scene->registerSystem<PhysicsSystem2D>();
-				m_isRegistered = scene->registerComponent(this);
-			}
-		} else {
-			m_isRegistered = false;
-		}
-	}
-
 	void Joint2D::onDetach() {
-		Component::onDetach();
-
-		// 广播卸下，由 PhysicsSystem2D 销毁 Box2D 关节并注销
-		if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
-			scene->unregisterComponent(this);
-		}
-
+		Component::onDetach();   // 统一广播 → PhysicsSystem2D 销毁 Box2D 关节并注销（基类负责）
 		// 兜底：若 Box2D 关节仍有效（系统未处理），直接销毁
 		if (m_jointValid) {
 			b2JointId jointId = Internal::MakeJointId(m_jointIndex, m_jointWorld0, m_jointGeneration);

@@ -41,10 +41,6 @@ namespace Shit {
     Animator::Animator() = default;
     Animator::~Animator() = default;
 
-    void Animator::onAttach() {
-        Behavior::onAttach();
-    }
-
     void Animator::onStart() {
         if (m_states.empty()) return;
         // 优先进入入口状态；无入口则第一个

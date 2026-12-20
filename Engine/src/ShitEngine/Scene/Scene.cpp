@@ -8,6 +8,7 @@
 #include "ShitEngine/Component/Behavior.h"
 #include "ShitEngine/Component/CameraComponent.h"
 #include "ShitEngine/Component/RendererComponent.h"
+#include "ShitEngine/Physics/PhysicsSystem2D.h"
 #include "ShitEngine/Render/RenderSystem.h"
 #include "ShitEngine/System/BehaviorSystem.h"
 #include "ShitEngine/UI/UIRenderSystem.h"
@@ -19,7 +20,13 @@ namespace Shit {
 		ST_CORE_TRACE("场景 {} ：创建成功。", m_name);
 	}
 
-	Scene::~Scene() = default;
+	Scene::~Scene() {
+		// 兜底销毁：调用方没有显式 destroy() 时（解析失败丢弃半构建场景、单测局部对象…）
+		// 仍要逐对象 onDetach/onDestroy 并销毁系统。PhysicsSystem2D 的 b2World 占用
+		// Box2D 固定 128 个 world 槽位之一，泄漏会耗尽（这是 `~Scene() = default` 的旧账）。
+		// destroy() 幂等：已显式销毁过的场景再调一次不会重复回调（容器与系统表均已清空）。
+		destroy();
+	}
 
 	bool Scene::hasEnabledCamera() {
 		auto check = [](GameObject* go) -> bool {
@@ -54,7 +61,14 @@ namespace Shit {
 		if (m_isInited) return;  // 幂等：防止 SceneManager 自动 init 与手动 init 重复注册
 		m_isInited = true;
 
+		// 内建系统是**固定集合**，由 init 明确注册，不依赖场景内容：
+		// PhysicsSystem2D 过去是「第一个 RigidBody2D 挂载时自愈注册」，导致
+		// 场景的系统列表取决于内容与反序列化顺序；编辑器系统页（枚举
+		// getRegisteredSystemTypeNames）在挂刚体之前看不到 PhysicsSystem2D，
+		// 重力/像素比例等反射字段也就没有入口可改。固定注册后空场景也有
+		// 物理世界（一次 b2CreateWorld 的开销），字段始终可编辑、可随 .scene 落盘。
 		registerSystem<BehaviorSystem>();
+		registerSystem<PhysicsSystem2D>();   // priority 50：Behavior(0) 之后、Render(100) 之前
 		registerSystem<RenderSystem>();
 		registerSystem<UIRenderSystem>();
 	}
