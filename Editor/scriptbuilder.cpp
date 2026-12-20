@@ -86,6 +86,12 @@ QStringList ScriptBuilder::makeDotnetArgs() const
     if (!m_dotnetScriptingDir.isEmpty()) {
         QString dir = m_dotnetScriptingDir;
         dir.replace('\\', '/');
+        // SDK 的托管目录约定名是 `lib/dotnet` —— 而 `dotnet build -p:ShitScriptingDir=.../dotnet`
+        // 在 .NET SDK 10.0.301 上会把该属性值误判成第二个项目路径
+        // （MSBUILD error MSB1008: 只能指定一个项目）。属性值补一个结尾 '/' 即可规避
+        // （`.../dotnet/` 正常）。这是「编辑器里 Ctrl+B 永远构建失败、命令行手动
+        // dotnet build 却成功」的根因（真机 Editor E2E 才发现：此前无自动化覆盖）。
+        if (!dir.endsWith('/')) dir += '/';
         args << QStringLiteral("-p:ShitScriptingDir=%1").arg(dir);
     }
     return args;

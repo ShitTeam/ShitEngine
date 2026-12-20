@@ -341,16 +341,24 @@ bool EnginePreview::loadProjectManagedScripts(const Project &project)
         return true;
     }
 
-    // ── 定位宿主 DLL：先 SDK bin/，再编辑器 exe 同目录 ──
+    // ── 定位宿主 DLL：**先编辑器 exe 同目录**，再项目 SDK 的 bin/ ──
     //
-    // 两个位置都是真实存在的布局：`cmake --install` 把 ShitScriptHost.dll 装到
-    // `<sdk>/bin/`（与引擎 DLL 同目录，导出流程也从那里收）；而开发树里直接跑
-    // `out/build/<配置>/bin/Editor.exe` 时它就在 exe 旁边。缺了这条回退，开发机
-    // （没装过 SDK）永远看不到 C# 脚本跑起来，而这正是最常调试的场景。
+    // **顺序不能反**：托管宿主用 `[DllImport("ShitEngine.dll")]` 调 `Shit_GetApi`
+    // 取引擎 API 表，DllImport 按宿主程序集所在目录解析原生 DLL。若宿主来自
+    // 项目 SDK 的 bin/（那份安装里还有**另一个** ShitEngine.dll），而正在运行的
+    // Editor.exe 用的是自己目录下那份 ShitEngine.dll（开发树 `out/build/<配置>/bin/Editor.exe`
+    // + 项目 SDK 指向另一次安装），进程里就会出现两个 ShitEngine.dll 模块：
+    // 托管侧拿到的是另一个模块的 API 表，它的 EngineContext / 日志器从未初始化——
+    // Bootstrap 仍成功、宿主照常注册类型，但 Input 恒 0、Time.DeltaTime 恒 0、
+    // Scene.Find 永远无效、Debug.Log 静默消失（全是 `fn?.Invoke(...) ?? default`
+    // 的静默回退）。真机 Editor E2E 实测过这条：两个 ShitEngine.dll 同时加载，
+    // 表现是「C# 脚本在跑（探针文件写得出来）但读不到任何引擎状态」。
+    // 因此优先用与当前 Editor 同目录（= 同一份 ShitEngine.dll）的宿主；
+    // 仅当 exe 目录没有宿主时才回退到项目 SDK（如只装了 SDK 的情形）。
     QString hostDll;
     const QStringList hostCandidates = {
-        project.sdkDir().trimmed() + "/bin/ShitScriptHost.dll",
         QCoreApplication::applicationDirPath() + "/ShitScriptHost.dll",
+        project.sdkDir().trimmed() + "/bin/ShitScriptHost.dll",
     };
     for (const QString &cand : hostCandidates) {
         if (!cand.isEmpty() && QFileInfo::exists(cand)) { hostDll = cand; break; }

@@ -151,7 +151,16 @@ void PluginManager::LoadFromConfig(const std::string& configPath) {
     }
 
     if (!config.contains("plugins") || !config["plugins"].is_array()) {
-        ST_CORE_ERROR("[PluginManager] Config missing 'plugins' array");
+        // C# 项目的 config.json **按设计不写 plugins**（那是 C++ 插件的加载列表——
+        // 托管程序集没有导出函数，塞进去会被当插件校验并报错；它走 scriptAssembly +
+        // ShitScriptHost）。Editor 的 loadProjectConfig 与 Runtime 都对所有项目调
+        // LoadFromConfig，因此这里对 C# 项目是正常状态，不是错误——否则每个 C# 项目
+        // 一打开、每个导出的 C# 游戏一启动都会刷一条红字 ERROR。
+        if (!config.value("scriptAssembly", std::string()).empty()) {
+            ST_CORE_INFO("[PluginManager] C# 项目（scriptAssembly）：无 C++ 插件，跳过 plugins");
+        } else {
+            ST_CORE_ERROR("[PluginManager] Config missing 'plugins' array");
+        }
         return;
     }
 

@@ -7,6 +7,21 @@
 
 ## [Unreleased]
 
+### 修复（Editor C# 链路真机 E2E —— 5 个只有真点编辑器才暴露的缺陷）
+
+> 首次用真实 `Editor.exe`（MSVC Debug + Qt）在全新安装的 SDK 上跑通「打开 C# 项目 → Ctrl+B 构建 → 播放 → 改代码热重载」。单元测试与 CI 全绿的情况下暴露出下面 5 个缺陷——正是此前记录的已知缺口「编辑器 C# 链路无自动化验证」。
+
+- **编辑器里 Ctrl+B 永远构建失败**（`ScriptBuilder::makeDotnetArgs`）：给 `dotnet build` 传的 `-p:ShitScriptingDir=<sdk>/lib/dotnet` 在 .NET SDK 10.0.301 上会被误判成第二个项目路径 → `MSBUILD : error MSB1008: 只能指定一个项目`（属性值以 `/dotnet` 结尾触发；补一个结尾 `/` 即正常）。命令行手动 `dotnet build` 不带该属性所以一直成功，CI 也不走 ScriptBuilder。修法：属性值确保以 `/` 结尾。
+- **改了代码之后热重载构建失败（文件被编辑器自己锁住）**：托管宿主用 `AssemblyLoadContext.LoadFromAssemblyPath` 加载脚本程序集，Windows 上会锁住 `bin/<Name>Scripts.dll` 直到 ALC 被 GC 回收（异步、时间不确定）；而 Ctrl+B 是「先 `dotnet build`（要覆盖这个 DLL）→ 再 `Host_Reload`」→ 源码一改就 `MSB3021/MSB3027 文件正由另一进程使用`（源码没变时增量构建跳过复制，看不出问题）。`ScriptTypeRegistry.Rebuild` 改为 `LoadFromStream`（有 `.pdb` 时一并传符号流）：映像读进内存、文件句柄立即关闭，`bin/` 的 DLL 随时可被下一次构建覆盖；依赖解析仍走 `_baseDirectory`。
+- **热重载把 `[Export]` 字段值全部打回 C# 默认值**：`ReloadWithSceneBarrier` 只释放 GCHandle 再重建实例——新实例是 C# 初始值（实测 `Speed=123` → `200`）。现在释放旧实例前把 `ShouldSerialize` 的字段值捕获进 `m_pendingWrites`（JSON，复用「实例未就绪写入入队」的现成机制），`rebuildScriptAfterReload → ensureScriptInstance` 在 `OnStart` 之前自动重放。字段按名匹配：改名/删除的字段打 WARN 跳过，不影响其余字段。
+- **Editor 从 SDK 的 bin 加载宿主时 API 全部静默失效（两个 `ShitEngine.dll` 模块）**：托管宿主用 `[DllImport("ShitEngine.dll")]` 调 `Shit_GetApi`，DllImport 按宿主程序集目录解析原生 DLL。开发树 `out/build/<配置>/bin/Editor.exe` + 项目 `sdkDir` 指向另一次安装（或不同版本的 SDK）时，宿主从 SDK 的 bin 加载 → 进程里同时存在**两个** `ShitEngine.dll`：托管侧拿到另一个模块的 API 表（那个模块的 `EngineContext` / 日志器从未初始化）→ `Bootstrap` 仍成功、类型照常注册，但 `Input` 恒 0、`Time.DeltaTime` 恒 0、`Scene.Find` 永远无效、`Debug.Log*` 静默消失（全是 `fn?.Invoke(...) ?? default` 的静默回退）。实测 `Get-Process` 模块列表可看到两份 `ShitEngine.dll`。修法：`EnginePreview::loadProjectManagedScripts` **优先取 Editor.exe 同目录的 `ShitScriptHost.dll`**（= 同一份 `ShitEngine.dll`），exe 目录没有才回退项目 SDK 的 bin/。
+- **C# 项目一打开就刷一条 ERROR**：`PluginManager::LoadFromConfig` 对没有 `plugins` 数组的 config 打 `[PluginManager] Config missing 'plugins' array`——而 C# 项目按设计不写 `plugins`（写的是 `scriptAssembly`）。改为对带 `scriptAssembly` 的 config 记 INFO「C# 项目（scriptAssembly）：无 C++ 插件，跳过 plugins」。Editor 与导出的 C# 游戏启动都受益。
+- **真机验证**（MSVC Debug + Qt；SDK `cmake --install` 到 `out/build/_editor_test/sdk`，Qt 运行时用 windeployqt 部署；C# 测试项目 `CsEditorTest` 由 C# 模板生成，场景 Hero 挂 `Player` 脚本，`Speed=123`）：
+  - 打开项目：`[Preview] 项目托管脚本已接入：宿主 .../msvc-qt/bin/ShitScriptHost.dll，程序集 .../CsEditorTestScripts.dll`；`OnStart` 的 `Debug.LogInfo` 经 `[App]` logger 进日志文件（`PROBE-LOG: OnStart speed=123`）。
+  - Ctrl+B：`热重载：已捕获 2 个托管字段值，重建实例后恢复` → 重建 → 新程序集生效（`PROBE-LOG-V2`）且 `Speed` 仍为 123。
+  - 播放：`OnUpdate` 跑了 30 帧（`dt=0.045`）；`OnFixedUpdate` 的重力积分使 `pos.y` 240 → -686.37（`Position` setter 经引擎 API 生效）；`Scene.Find("Hero")` 有效、`world=preview_…`。
+- 受影响文件：`Editor/scriptbuilder.cpp`、`Editor/preview.cpp`、`Engine/src/ShitEngine/Plugin/PluginManager.cpp`、`Engine/src/ShitEngine/Scripting/ScriptBridge.cpp`、`Scripting/src/ShitScriptHost.Managed/Hosting/ScriptTypeRegistry.cs`；`AGENTS.md` / `CLAUDE.md` 同步。
+
 ### 修复（系统注册显式化 —— PhysicsSystem2D 进默认系统 + 组件注册收口到基类）
 
 - **`PhysicsSystem2D` 改为 `Scene::init()` 的默认系统（第四个内建系统）**：此前它是「第一个 `RigidBody2D` 挂载时自愈 `registerSystem<PhysicsSystem2D>()`」——场景的系统列表取决于内容与反序列化顺序；编辑器「场景系统」页枚举 `getRegisteredSystemTypeNames()`，在挂刚体之前根本看不到 `PhysicsSystem2D`，重力/像素比例等反射字段没有入口可改。现在 `Scene::init()` 固定注册 **Behavior(0) / Physics(50) / Render(100) / UI(200)**：空场景也有物理世界（一次 `b2CreateWorld` 的开销），字段始终可编辑。**去掉 `RigidBody2D` / `Joint2D` 的 `onAttach` 自愈 `registerSystem`**；「数据尚未就绪」类自愈（`ensureSimulationState()` 补建刚体/关节、物理 API 前的 `ensureBody()`）保留。

@@ -274,7 +274,29 @@ namespace ShitEngine.Hosting
 
             try
             {
-                _assembly = _context.LoadFromAssemblyPath(fullPath);
+                // **从字节流加载，而不是 LoadFromAssemblyPath**：
+                // Windows 上 LoadFromAssemblyPath 以内存映射方式打开脚本程序集，
+                // 会一直**锁住**该文件直到 ALC 被 GC 回收（`Unload()` 是异步的、
+                // 时间不确定）。而编辑器 Ctrl+B 的流程是「先 dotnet build（要覆盖
+                // bin/<Name>Scripts.dll）→ 再 Host_Reload」，于是输出文件被编辑器
+                // 自己锁着 → MSB3021/MSB3027「文件正由另一进程使用」——
+                // 改了代码之后第一次真实重新编译就构建失败（源码没变的增量构建
+                // 因为跳过复制而看不出问题）。
+                // LoadFromStream 把映像读进内存，文件句柄随即关闭，bin 下的 DLL
+                // 随时可被下一次构建覆盖；依赖解析仍走 _baseDirectory。
+                byte[] image = File.ReadAllBytes(fullPath);
+                string pdbPath = Path.ChangeExtension(fullPath, ".pdb");
+                using var imageStream = new MemoryStream(image, writable: false);
+                if (File.Exists(pdbPath))
+                {
+                    // 带 PDB：脚本异常堆栈保留行号（LoadFromStream 的重载支持符号流）
+                    using var symbolStream = new MemoryStream(File.ReadAllBytes(pdbPath), writable: false);
+                    _assembly = _context.LoadFromStream(imageStream, symbolStream);
+                }
+                else
+                {
+                    _assembly = _context.LoadFromStream(imageStream);
+                }
             }
             catch (Exception ex) when (ex is BadImageFormatException or FileLoadException
                                           or IOException or UnauthorizedAccessException

@@ -583,6 +583,32 @@ bool ScriptBridge::ReloadWithSceneBarrier(const std::string& newAssemblyPath) {
             });
         }
     }
+    // 阶段 1 之前：捕获 [Export] 字段值。新实例是 C# 里写的默认值 —— 不捕获的话
+    // 一次 Ctrl+B / 播放 触发的热重载就把检查器 / 场景里改过的字段全部打回默认
+    // （真机 Editor E2E 实测：Speed=123 → 200）。
+    //
+    // 借用「实例未就绪时写入入队、重建后重放」的现成机制：先把当前值转成 JSON
+    // 放进 m_pendingWrites（releaseScriptForReload 不会清空它），随后
+    // rebuildScriptAfterReload → ensureScriptInstance 在返回前自动重放 ——
+    // 发生在 OnStart 之前。字段按名匹配：改了名 / 删掉的字段新类型里没有，
+    // 重放时 Script_WriteField 返回 false 并打 WARN，不影响其余字段。
+    size_t capturedFields = 0;
+    for (ManagedComponent* mc : managed) {
+        if (!mc) continue;
+        const TypeInfo* ti = mc->getTypeInfo();
+        if (!ti) continue;
+        for (const auto& field : ti->fields) {
+            if (!FieldCodec::ShouldSerialize(field)) continue;   // 与 .scene / Prefab 同一条口径
+            const json v = FieldCodec::ToJson(field, mc);
+            if (v.is_null()) continue;
+            mc->queuePendingFieldWrite(field.name, v.dump());
+            ++capturedFields;
+        }
+    }
+    if (capturedFields > 0) {
+        ST_CORE_INFO("[ScriptBridge] 热重载：已捕获 {} 个托管字段值，重建实例后恢复", capturedFields);
+    }
+
     for (ManagedComponent* mc : managed) {
         if (mc) mc->releaseScriptForReload();
     }
