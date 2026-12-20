@@ -5,11 +5,11 @@
 
 namespace Shit {
 inline bool Register_AnimationComponent() {
-    Shit::ReflectType("AnimationComponent", sizeof(AnimationComponent))
+    Shit::ReflectType("AnimationComponent", sizeof(AnimationComponent), "Shit::AnimationComponent")
         .Base("Behavior")
-        .Field("m_clipsData",
-            &Shit::AnimationComponent::m_clipsData, "std::string")
-        .Meta(Shit::FieldMeta{.displayName = "Animation Clips", .tooltip = "序列化载体，由编辑器维护（JSON）"})
+        .Field("m_clips",
+            &Shit::AnimationComponent::m_clips, "int")
+        .Meta(Shit::FieldMeta{.displayName = "Animation Clips", .tooltip = "动画剪辑列表（由编辑器维护）", .readOnly = true, .serializeAlways = true})
         .Field("m_currentAnimationName",
             &Shit::AnimationComponent::m_currentAnimationName, "std::string")
         .Meta(Shit::FieldMeta{.displayName = "Current Animation", .readOnly = true})

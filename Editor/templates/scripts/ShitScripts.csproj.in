@@ -1,0 +1,61 @@
+<!--
+    C# 脚本工程模板（P35 / Phase 3.4）
+
+    这是「新建项目 → 勾选 C# 脚本」时生成的 .csproj。它是**用户自己的工程**，
+    不是引擎的一部分 —— 与 C++ 的 Scripts/CMakeLists.txt.in 地位相同。
+
+    ── 为什么用 ProjectReference 之外的"按路径引用" ──────────────────────
+    脚本工程要引用 ShitEngine.Scripting.dll（托管 SDK，等价于 UnityEngine.dll）。
+    它**不是 NuGet 包**（本项目不发包），所以只能用 <Reference> 直接指 DLL。
+    路径通过 SHIT_SCRIPTING_DIR 属性传入，默认值由模板渲染填入 SDK 的
+    lib/dotnet 目录；用户在 IDE 里可以覆盖。
+
+    不写成 <ProjectReference>：那要求用户机器上有引擎源码树，
+    而 SDK 消费者只有安装好的二进制。
+
+    ── 为什么 TargetFramework 是 net10.0 而不是 netstandard2.0 ──────────
+    与 SDK 自身一致（Scripting/Directory.Build.props）。netstandard 会让
+    record / init / required / 可空引用全部退化，而托管侧唯一的优势就是能用
+    现代 C#。宿主用 CoreCLR（决策 D1），不需要跨老框架。
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+
+    <!-- 与引擎侧"零警告"纪律一致：脚本也是代码，不该带警告跑 -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningLevel>9999</WarningLevel>
+
+    <!-- 程序集名 = 插件 DLL 名（引擎按 config.json 的 scriptAssembly 找它） -->
+    <AssemblyName>{{SCRIPT_DLL_NAME}}</AssemblyName>
+    <RootNamespace>{{PROJECT_NAME}}</RootNamespace>
+
+    <!-- 输出到项目 bin/：引擎（Runtime 与编辑器预览）都从那里加载 -->
+    <OutputPath>..\bin\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+
+    <!-- 脚本不需要 XML 文档文件（那是给 API 库用的） -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+
+    <!-- 不做裁剪：宿主靠反射扫描脚本类型，裁剪会静默丢类型 -->
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
+  <!-- 托管 SDK 引用：路径由「项目设置」的引擎 SDK 目录推导 -->
+  <PropertyGroup Condition="'$(ShitScriptingDir)' == ''">
+    <ShitScriptingDir>{{SCRIPTING_DIR}}</ShitScriptingDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="ShitEngine.Scripting">
+      <HintPath>$(ShitScriptingDir)\ShitEngine.Scripting.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

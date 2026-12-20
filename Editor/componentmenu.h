@@ -47,7 +47,8 @@ inline QMenu *buildAddComponentMenu(QWidget *parent, Shit::GameObject *target,
 
     for (const Shit::TypeInfo *ti : collectAddableComponentTypes()) {
         // 已有同类型组件时置灰（addComponentInstance 会丢弃重复实例，直接禁用更清晰）
-        const bool has = target && target->getComponents().count(ti->typeIndex) > 0;
+        // Phase 1.2：组件容器键是稳定 typeId，不再用 type_index
+        const bool has = target && target->getComponents().count(ti->typeId) > 0;
         auto *act = menu->addAction(QString::fromStdString(ti->name)
                                     + (has ? QStringLiteral("（已有）") : QString()));
         act->setEnabled(!has);

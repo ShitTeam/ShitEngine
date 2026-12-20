@@ -7,6 +7,7 @@
  */
 // Core
 #include "ShitEngine/Core/Core.h"
+#include "ShitEngine/Core/EngineContext.h"
 #include "ShitEngine/Core/Game.h"
 #include "ShitEngine/Core/Log.h"
 #include "ShitEngine/Core/Time.h"
@@ -32,6 +33,11 @@
 #include "ShitEngine/Scene/Scene.h"
 #include "ShitEngine/Scene/SceneManager.h"
 #include "ShitEngine/Scene/SceneSerializer.h"
+#include "ShitEngine/Scene/FixedStepAccumulator.h"
+
+// System（Scene::registerSystem<T>() 的 T 需完整定义，故随统一入口暴露）
+#include "ShitEngine/System/System.h"
+#include "ShitEngine/System/BehaviorSystem.h"
 
 // GameObject
 #include "ShitEngine/GameObject/GameObject.h"
@@ -40,6 +46,16 @@
 
 // Plugin（Runtime 与编辑器共享的动态插件加载）
 #include "ShitEngine/Plugin/PluginManager.h"
+
+// Scripting（C# 脚本宿主接入点，Phase 3）
+//
+// **为什么把 ScriptBridge 放进统一入口**：Runtime 与编辑器都需要"按 config.json
+// 决定要不要加载托管脚本"，而它们都只 include `<ShitEngine.h>`（消费者约定）。
+// 若只在需要的地方单独 include 深层路径，等于给消费者新增一条"你得知道引擎内部
+// 目录结构"的隐式规则。`ScriptBridge.h` 本身不 include 任何托管头、不链接 hostfxr
+// （只 include 纯 C 的 `ShitScriptHostApi.h`），所以放进统一入口**不会**让
+// "没有 .NET 的机器"多任何编译期依赖 —— 这正是它当初被设计成这样的原因。
+#include "ShitEngine/Scripting/ScriptBridge.h"
 
 // Component
 #include "ShitEngine/Component/Component.h"
@@ -64,9 +80,12 @@
 #include "ShitEngine/Resource/ResourceManager.h"
 
 // Reflection
+#include "ShitEngine/Reflection/FieldKind.h"
 #include "ShitEngine/Reflection/TypeInfo.h"
 #include "ShitEngine/Reflection/TypeRegistry.h"
 #include "ShitEngine/Reflection/Macros.h"
+#include "ShitEngine/Reflection/EngineTypes.h"
+#include "ShitEngine/Reflection/FieldCodec.h"
 
 // UI
 #include "ShitEngine/UI/UITransform.h"

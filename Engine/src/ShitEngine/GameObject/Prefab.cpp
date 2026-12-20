@@ -5,9 +5,12 @@
 #include "ShitEngine/Scene/Scene.h"
 #include "ShitEngine/Component/TransformComponent.h"
 #include "ShitEngine/Reflection/TypeRegistry.h"
+#include "ShitEngine/Reflection/FieldCodec.h"
 #include "ShitEngine/Core/Log.h"
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace Shit {
 
@@ -15,131 +18,117 @@ namespace {
 
 using json = nlohmann::json;
 
-/// @brief 字段是否编辑器只读（runtime/derived 状态，不随预制体持久化）
-bool isReadOnly(const FieldInfo& field) {
-    for (const auto& meta : field.meta) {
-        if (meta.readOnly) return true;
+/// @brief 旧格式字符串载体的 JSON 解析（失败返回 null，不抛异常）
+json parseCarrierJson(const json& raw) {
+    if (!raw.is_string()) return json();
+    try {
+        return json::parse(raw.get<std::string>());
+    } catch (...) {
+        return json();
     }
-    return false;
 }
 
-/// @brief 去掉类型名的命名空间前缀
-/// 引擎头文件在 namespace Shit 内声明（如 "Vector2"）；插件全局类引用时写成
-/// "Shit::Vector2"。序列化按裸类型名分派，故先归一化。
-std::string_view normalizedTypeName(std::string_view type) {
-    constexpr std::string_view prefix = "Shit::";
-    if (type.substr(0, prefix.size()) == prefix) return type.substr(prefix.size());
-    return type;
-}
+/**
+ * @brief 把旧版「字符串载体」字段迁移成 Phase 1.6 的容器字段格式
+ *
+ * 为什么需要它：1.6 之前三处变长数据是「反射 std::string + 手写 JSON/CSV 解析」，
+ * 1.6 之后改成真正的容器字段。旧 `.scene` 里仍然是 `m_animatorData` /
+ * `m_clipsData` / `m_gridData` 这些键，而新代码只认 `m_states` / `m_clips` /
+ * `m_tiles`——**不做迁移的话，打开旧场景就是静默丢数据**（键被忽略、
+ * 不报错、不崩溃，看起来"场景还在"，但动画/瓦片全没了）。
+ *
+ * 迁移放在序列化层而不是组件里：组件不需要知道旧格式长什么样（否则每退役
+ * 一处载体，组件类里就永久留下一份历史遗留的解析代码）。转换后旧键被**删除**，
+ * 因此再保存时写出的就是新格式，迁移只发生一次。
+ *
+ * 注意 `m_animatorData` 的旧 JSON 是三张表包在一个对象里，这里拆成三个容器字段；
+ * `m_clipsData` 本身已是数组；`m_gridData` 是 CSV（含尺寸头 [cols,rows,...]）。
+ *
+ * **这里按类型名比较是有意为之，不是白名单回潮**。Phase 1.4 删掉的两份重复白名单
+ * 回答的是"这个字段怎么读写"（每加一种字段类型都要改，**必须**收敛到 `FieldKind`）；
+ * 这里的回答是"这个类型**曾经**用过什么旧键名"（一次性历史事实，不会随新字段类型
+ * 增长而增长）。把它塞进 `FieldKind` 或 `FieldMeta` 反而更糟：那会让引擎内核永久
+ * 携带一份只服务于旧存档的迁移表，且每新增一个退役载体就要改反射元数据结构。
+ * 迁移层是唯一应该知道旧格式的地方，组件与 `FieldKind` 都不该知道。
+ */
+void migrateLegacyCarrierFields(const std::string& typeName, json& fields) {
+    if (!fields.is_object()) return;
 
-/// @brief 把字段值转换为 JSON（支持常见数值/字符串/Vector2/Color/枚举/组件引用）
-json fieldToJson(const FieldInfo& field, const void* obj) {
-    const void* p = field.GetFieldPtr(obj);
-    const std::string_view t = normalizedTypeName(field.typeName);
+    // ── Tilemap::m_gridData → m_tiles ──
+    if (typeName == "Tilemap") {
+        if (fields.contains("m_gridData") && !fields.contains("m_tiles")) {
+            const json data = fields["m_gridData"];
+            if (data.is_string()) {
+                // 格式：cols,rows,id0,id1,...（与旧 parseGridData 一致）
+                json tiles = json::array();
+                std::string csv = data.get<std::string>();
+                std::vector<long long> values;
+                size_t pos = 0;
+                while (pos <= csv.size()) {
+                    const size_t comma = csv.find(',', pos);
+                    const std::string token = csv.substr(pos, comma == std::string::npos
+                                                                    ? std::string::npos
+                                                                    : comma - pos);
+                    if (!token.empty()) {
+                        try {
+                            values.push_back(std::stoll(token));
+                        } catch (...) {
+                            values.push_back(-1);
+                        }
+                    }
+                    if (comma == std::string::npos) break;
+                    pos = comma + 1;
+                }
+                if (values.size() >= 2) {
+                    // 旧格式的头两个数是网格尺寸。**尺寸也要搬过去**，否则新
+                    // 容器里的瓦片数与 m_gridWidth×m_gridHeight 对不上，
+                    // ensureTileBuffer 会把多出来的部分截掉。
+                    const long long cols = values[0] > 0 ? values[0] : 0;
+                    const long long rows = values[1] > 0 ? values[1] : 0;
+                    fields["m_gridWidth"]  = cols;
+                    fields["m_gridHeight"] = rows;
+                    // 负值经 size_t 回绕会 resize 出天文数字；这里已限制为非负
+                    const size_t expected = static_cast<size_t>(cols) * static_cast<size_t>(rows);
+                    const size_t avail = values.size() - 2;
+                    for (size_t i = 0; i < expected; ++i) {
+                        tiles.push_back(i < avail ? values[2 + i] : -1);
+                    }
+                }
+                fields["m_tiles"] = std::move(tiles);
+            }
+            fields.erase("m_gridData");
+        }
+    }
 
-    // P20: 组件引用字段 → 目标组件 UUID（0 = 空引用；字段内存放 8 字节 uint64）
-    // 防御：ComponentRef<T> 恒为 8 字节；若扫描器误解析（嵌套模板等）出非 8 字节
-    // 引用字段，回退普通未知类型处理（跳过），避免按错误宽度读写越界。
-    if (field.isReference() && field.size == sizeof(uint64_t)) {
-        uint64_t uuid = 0;
-        std::memcpy(&uuid, p, sizeof(uuid));
-        return json(uuid);
+    // ── AnimationComponent::m_clipsData → m_clips ──
+    if (typeName == "AnimationComponent") {
+        if (fields.contains("m_clipsData") && !fields.contains("m_clips")) {
+            json arr = parseCarrierJson(fields["m_clipsData"]);
+            if (arr.is_array()) fields["m_clips"] = std::move(arr);
+            fields.erase("m_clipsData");
+        }
     }
-    if (t == "float")            return json(*static_cast<const float*>(p));
-    // "int" 分支校验 size：libclang 会把解析失败的模板字段（std::vector 等）
-    // 拼写退化为 "int"，此时 size 为真实对象大小（如 24），按 4 字节读写会损坏内存。
-    if (t == "int" && field.size == sizeof(int)) return json(*static_cast<const int*>(p));
-    if (t == "unsigned int")     return json(*static_cast<const unsigned int*>(p));
-    if (t == "long")             return json(*static_cast<const long*>(p));
-    if (t == "unsigned long")    return json(*static_cast<const unsigned long*>(p));
-    if (t == "long long")        return json(*static_cast<const long long*>(p));
-    if (t == "unsigned long long") return json(*static_cast<const unsigned long long*>(p));
-    if (t == "double")           return json(*static_cast<const double*>(p));
-    if (t == "size_t")           return json(*static_cast<const size_t*>(p));
-    if (t == "bool")             return json(*static_cast<const bool*>(p));
-    if (t == "std::string")      return json(*static_cast<const std::string*>(p));
-    if (t == "Vector2") {
-        auto v = *static_cast<const Vector2*>(p);
-        return json({ v.x, v.y });
-    }
-    if (t == "Color") {
-        auto c = *static_cast<const Color*>(p);
-        return json({ c.red, c.green, c.blue, c.alpha });
-    }
-    // 枚举/未知 4 字节类型：按 int32 读写（字节数一致即可正确往返）
-    if (field.size == 4) {
-        int32_t v = 0;
-        std::memcpy(&v, p, 4);
-        return json(v);
-    }
-    return json();  // 指针/Sprite/矩形等不可序列化类型 → 跳过
-}
 
-/// @brief 从 JSON 写回字段值
-bool fieldFromJson(const FieldInfo& field, void* obj, const json& j) {
-    void* p = field.GetFieldPtr(obj);
-    const std::string_view t = normalizedTypeName(field.typeName);
-
-    // P20: 组件引用字段 → 目标组件 UUID（0 = 空引用；须为数值）
-    // 与 fieldToJson 对称：仅当字段确为 8 字节引用时按 UUID 写回
-    if (field.isReference() && field.size == sizeof(uint64_t)) {
-        if (!j.is_number_unsigned() && !j.is_number()) return false;
-        const uint64_t uuid = j.get<uint64_t>();
-        std::memcpy(p, &uuid, sizeof(uuid));
-        return true;
+    // ── Animator::m_animatorData → m_states / m_params / m_transitions ──
+    if (typeName == "Animator") {
+        if (fields.contains("m_animatorData")) {
+            const json root = parseCarrierJson(fields["m_animatorData"]);
+            if (root.is_object()) {
+                for (const char* key : { "states", "params", "transitions" }) {
+                    json target = json::array();
+                    if (root.contains(key) && root[key].is_array()) {
+                        target = root[key];
+                    }
+                    std::string fieldName = "m_";
+                    fieldName += key;
+                    if (!fields.contains(fieldName)) {
+                        fields[fieldName] = std::move(target);
+                    }
+                }
+            }
+            fields.erase("m_animatorData");
+        }
     }
-    if (t == "float")            { *static_cast<float*>(p) = j.get<float>(); return true; }
-    // 与 fieldToJson 对称：int 分支校验 size（防 libclang 模板字段退化 "int" 的 4 字节误写）
-    if (t == "int" && field.size == sizeof(int)) { *static_cast<int*>(p) = j.get<int>(); return true; }
-    if (t == "unsigned int")     { *static_cast<unsigned int*>(p) = j.get<unsigned int>(); return true; }
-    if (t == "long")             { *static_cast<long*>(p) = j.get<long>(); return true; }
-    if (t == "unsigned long")    { *static_cast<unsigned long*>(p) = j.get<unsigned long>(); return true; }
-    if (t == "long long")        { *static_cast<long long*>(p) = j.get<long long>(); return true; }
-    if (t == "unsigned long long") { *static_cast<unsigned long long*>(p) = j.get<unsigned long long>(); return true; }
-    if (t == "double")           { *static_cast<double*>(p) = j.get<double>(); return true; }
-    if (t == "size_t")           { *static_cast<size_t*>(p) = j.get<size_t>(); return true; }
-    if (t == "bool")             { *static_cast<bool*>(p) = j.get<bool>(); return true; }
-    if (t == "std::string")      { *static_cast<std::string*>(p) = j.get<std::string>(); return true; }
-    if (t == "Vector2")          { *static_cast<Vector2*>(p) = Vector2{ j[0].get<float>(), j[1].get<float>() }; return true; }
-    if (t == "Color") {
-        auto& c = *static_cast<Color*>(p);
-        c.red = j[0].get<uint8_t>(); c.green = j[1].get<uint8_t>();
-        c.blue = j[2].get<uint8_t>(); c.alpha = j[3].get<uint8_t>();
-        return true;
-    }
-    if (field.size == 4 && j.is_number()) {
-        int32_t v = j.get<int32_t>();
-        std::memcpy(p, &v, 4);
-        return true;
-    }
-    return false;
-}
-
-/// @brief 属性值转 JSON（SHIT_PROPERTY getter/setter 对；只读属性不捕获）
-/// getter 返回指向线程局部槽位的指针，须立即取值
-json propertyToJson(const PropertyInfo& prop, void* obj) {
-    if (!prop.getter || !prop.setter) return json();  // 只读/无 setter：无法恢复，不入档
-    const void* v = prop.getter(obj);
-    if (!v) return json();
-    const std::string_view t = normalizedTypeName(prop.typeName);
-    if (t == "float")       return json(*static_cast<const float*>(v));
-    if (t == "bool")        return json(*static_cast<const bool*>(v));
-    if (t == "int")         return json(*static_cast<const int*>(v));
-    if (t == "double")      return json(*static_cast<const double*>(v));
-    if (t == "std::string") return json(*static_cast<const std::string*>(v));
-    return json();
-}
-
-/// @brief 从 JSON 经 setter 写回属性值
-bool propertyFromJson(const PropertyInfo& prop, void* obj, const json& j) {
-    if (!prop.setter) return false;
-    const std::string_view t = normalizedTypeName(prop.typeName);
-    if (t == "float")       { float  v = j.get<float>();  prop.setter(obj, &v); return true; }
-    if (t == "bool")        { bool   v = j.get<bool>();   prop.setter(obj, &v); return true; }
-    if (t == "int")         { int    v = j.get<int>();    prop.setter(obj, &v); return true; }
-    if (t == "double")      { double v = j.get<double>(); prop.setter(obj, &v); return true; }
-    if (t == "std::string") { std::string v = j.get<std::string>(); prop.setter(obj, &v); return true; }
-    return false;
 }
 
 } // namespace
@@ -152,9 +141,35 @@ Prefab Prefab::Capture(GameObject* source) {
     Prefab p;
     if (!source) return p;
 
-    source->forEachComponent([&](Component* comp) {
-        const TypeInfo* ti = TypeRegistry::Get(std::type_index(typeid(*comp)));
-        if (!ti) return;  // 未反射组件无法克隆，跳过
+    // 组件顺序必须**确定**：GameObject 内部用 unordered_map<uint32_t typeId, ...> 存组件，
+    // 迭代顺序取决于哈希与桶布局——同一份场景 save→load→save 后顺序会翻转，导致：
+    //   ① .scene 文件产生无意义 diff（版本控制噪音）；
+    //   ② 编辑器的脏检查（快照 JSON 深比较）把"没改任何东西"判成 dirty；
+    //   ③ 撤销栈把一次真实编辑放大成"整个组件块重排"。
+    // 按类型名排序后再输出，保证序列化结果与内存容器顺序无关。
+    // （注意：换成 typeId 键后迭代顺序**更**不稳定——ID 随注册顺序增长，
+    //  不同启动路径下同一个组件的 ID 可能不同，所以这里的排序不是可选优化。）
+    std::vector<Component*> components;
+    components.reserve(source->getComponents().size());
+    source->forEachComponent([&components](Component* comp) {
+        if (comp) components.push_back(comp);
+    });
+    std::sort(components.begin(), components.end(),
+              [](Component* a, Component* b) {
+                  // Phase 3.2：走 `getTypeInfo()`，托管脚本组件才能按自己的类型名排序
+                  //（用 RTTI 的话所有脚本都是 "ManagedComponent"，排序退化成不稳定排序，
+                  //  于是 save→load→save 又会出现顺序翻转——正是这段注释上面列的三条危害）。
+                  const TypeInfo* ta = a ? a->getTypeInfo() : nullptr;
+                  const TypeInfo* tb = b ? b->getTypeInfo() : nullptr;
+                  // 未反射组件会被下方跳过；用空 view 保持严格弱序（不绑临时对象）
+                  const std::string_view na = ta ? std::string_view(ta->name) : std::string_view();
+                  const std::string_view nb = tb ? std::string_view(tb->name) : std::string_view();
+                  return na < nb;
+              });
+
+    for (Component* comp : components) {
+        const TypeInfo* ti = comp ? comp->getTypeInfo() : nullptr;
+        if (!ti) continue;  // 未反射组件无法克隆，跳过
 
         ComponentData data;
         data.typeName = ti->name;
@@ -162,22 +177,26 @@ Prefab Prefab::Capture(GameObject* source) {
         data.fields = json::object();
 
         for (const auto& field : ti->fields) {
-            if (isReadOnly(field)) continue;  // runtime/派生状态不入预制体
-            json v = fieldToJson(field, comp);
+            // readOnly 字段默认不入预制体（runtime/派生状态）；序列化载体字段
+            //（serializeAlways）豁免——否则载体不落盘（Tilemap::m_gridData 曾因
+            // 标 readOnly 导致每次保存丢全部瓦片）。判定见 FieldCodec::ShouldSerialize。
+            if (!FieldCodec::ShouldSerialize(field)) continue;
+            json v = FieldCodec::ToJson(field, comp);
             if (!v.is_null()) {
                 data.fields[field.name] = v;
             }
         }
 
         // 反射属性（SHIT_PROPERTY getter/setter 对，如 SpriteRenderer 的 sourceRect/flipped）
+        // Phase 1.4：改走 FieldCodec 的属性入口，Prefab 不再维护第二份类型白名单
         for (const auto& prop : ti->properties) {
-            json v = propertyToJson(prop, comp);
+            json v = FieldCodec::ToJson(prop, comp);
             if (!v.is_null()) {
                 data.properties[prop.name] = v;
             }
         }
         p.m_components.push_back(std::move(data));
-    });
+    }
     return p;
 }
 
@@ -201,6 +220,10 @@ Prefab Prefab::FromJson(const json& j) {
             ? entry["fields"] : json::object();
         data.properties = (entry.contains("properties") && entry["properties"].is_object())
             ? entry["properties"] : json::object();
+        // 旧版字符串载体 → Phase 1.6 容器字段（只在这里做一次，之后存的就是新格式）
+        if (!data.typeName.empty()) {
+            migrateLegacyCarrierFields(data.typeName, data.fields);
+        }
         if (!data.typeName.empty()) {
             p.m_components.push_back(std::move(data));
         }
@@ -235,9 +258,11 @@ void Prefab::applyInternal(GameObject* go, bool restoreUuid) const {
 	        // 先检查 GameObject 是否已有同类型组件。若有，直接把字段写入已有组件，
 	        // 避免 addComponentInstance 丢弃新实例导致字段写入丢失。
 	        Component* existing = nullptr;
-	        for (auto& [type, comp] : go->getComponents()) {
+	        for (auto& [id, comp] : go->getComponents()) {
 	            if (comp) {
-	                const TypeInfo* existingTi = TypeRegistry::Get(type);
+	                // Phase 3.2：走 `getTypeInfo()`，否则托管脚本组件反查类型名永远
+	                // 得到 "ManagedComponent"，重开场景时会被判成"不同类型"而重复挂载。
+	                const TypeInfo* existingTi = comp->getTypeInfo();
 	                if (existingTi && existingTi->name == data.typeName) {
 	                    existing = comp.get();
 	                    break;
@@ -250,7 +275,7 @@ void Prefab::applyInternal(GameObject* go, bool restoreUuid) const {
                     for (const auto& [fieldName, value] : data.fields.items()) {
                         for (const auto& field : ti->fields) {
                             if (field.name == fieldName) {
-                                if (!fieldFromJson(field, existing, value)) {
+                                if (!FieldCodec::FromJson(field, existing, value)) {
                                     ST_CORE_WARN("[Prefab] 字段 {}.{} 无法从 JSON 恢复", data.typeName, fieldName);
                                 }
                                 break;
@@ -270,7 +295,7 @@ void Prefab::applyInternal(GameObject* go, bool restoreUuid) const {
 	        for (const auto& [fieldName, value] : data.fields.items()) {
 	            for (const auto& field : ti->fields) {
 	                if (field.name == fieldName) {
-	                    if (!fieldFromJson(field, comp, value)) {
+	                    if (!FieldCodec::FromJson(field, comp, value)) {
 	                        ST_CORE_WARN("[Prefab] 字段 {}.{} 无法从 JSON 恢复", data.typeName, fieldName);
 	                    }
 	                    break;
@@ -297,7 +322,7 @@ void Prefab::applyProperties(const TypeInfo* ti, const ComponentData& data, Comp
     for (const auto& [propName, value] : data.properties.items()) {
         for (const auto& prop : ti->properties) {
             if (prop.name == propName) {
-                if (!propertyFromJson(prop, comp, value)) {
+                if (!FieldCodec::FromJson(prop, comp, value)) {
                     ST_CORE_WARN("[Prefab] 属性 {}.{} 无法从 JSON 恢复", data.typeName, propName);
                 }
                 break;

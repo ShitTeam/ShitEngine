@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_System() {
-    Shit::ReflectType("System", sizeof(System))
+    Shit::ReflectType("System", sizeof(System), "Shit::System")
         .Factory<System>()
         .Register<System>();
     return true;

@@ -1,0 +1,75 @@
+using System;
+
+using ShitEngine;
+
+namespace {{PROJECT_NAME}}
+{
+    /// <summary>
+    /// 玩家脚本示例 —— 新建 C# 项目时生成的起始文件。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 这个文件的作用是让「新建项目 → Ctrl+B → 挂组件 → 点播放」这条链
+    /// <b>开箱可跑</b>。删掉它、改成你自己的类都可以 —— 引擎不依赖任何具体脚本。
+    /// </para>
+    /// <para>
+    /// 生命周期钩子（命名与 C++ <c>Behavior</c> 一一对应，只改大小写）：
+    /// <code>
+    /// OnCreate → OnAttach → OnStart → (固定步)OnFixedUpdate / (每帧)OnUpdate
+    ///          → OnCollisionEnter|Stay|Exit → OnDetach → OnDestroy
+    /// </code>
+    /// </para>
+    /// </remarks>
+    [ScriptComponent(DisplayName = "玩家")]
+    public sealed class Player : ScriptBehaviour
+    {
+        /// <summary>
+        /// 移动速度（像素/秒）。
+        /// </summary>
+        /// <remarks>
+        /// <c>[Export]</c> 让这个成员出现在检查器里、并随 <c>.scene</c> 落盘。
+        /// 它是 <b>opt-in</b> 的：没标的成员（私有状态、缓存、事件订阅）
+        /// 一个都不会进反射表。
+        /// </remarks>
+        [Export(DisplayName = "移动速度", Min = 0f, Max = 1000f, Step = 10f, Unit = "px/s")]
+        public float Speed { get; set; } = 200.0f;
+
+        /// <summary>跳跃力度。</summary>
+        [Export(DisplayName = "跳跃力度")]
+        public float JumpForce { get; set; } = 420.0f;
+
+        /// <summary>垂直速度（私有状态 —— 不进反射表，也不需要）。</summary>
+        private float _verticalSpeed;
+
+        /// <inheritdoc />
+        public override void OnStart()
+        {
+            Debug.LogInfo($"玩家就绪，移动速度 {Speed} px/s");
+        }
+
+        /// <inheritdoc />
+        public override void OnUpdate()
+        {
+            // 输入是「每渲染帧一次」的东西，放 OnUpdate。
+            // 注意 GetAxis 返回 -1 / 0 / 1。
+            float horizontal = Input.GetAxis("Horizontal");
+            Position += new Vector2(horizontal * Speed * Time.DeltaTime, 0f);
+        }
+
+        /// <inheritdoc />
+        public override void OnFixedUpdate(float fixedDeltaTime)
+        {
+            // 任何按时间累积的量放固定步：帧率无关。
+            // 放 OnUpdate 里会让同样的力在高帧率下施加更多次
+            //（Unity 教程里最常见的错误之一）。
+            _verticalSpeed -= 980.0f * fixedDeltaTime;
+            Position += new Vector2(0f, _verticalSpeed * fixedDeltaTime);
+        }
+
+        /// <inheritdoc />
+        public override void OnCollisionEnter(GameObject other)
+        {
+            if (other.Tag == "Ground") _verticalSpeed = 0.0f;
+        }
+    }
+}

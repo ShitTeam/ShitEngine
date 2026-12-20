@@ -10,9 +10,11 @@
 #include "ShitEngine/Core/Log.h"
 
 #include <SDL3/SDL_render.h>
+#include <algorithm>
 #include <cmath>
-#include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Shit {
 
@@ -24,8 +26,8 @@ namespace Shit {
 	// ═══════════════════════════════════════════════════════════
 
 	void Tilemap::onAfterDeserialize() {
-		// 反射直写字段（含 m_gridData）后：解析网格、确保缓冲一致
-		parseGridData();
+		// 反射已直接把 .scene 里的 JSON 数组写进 m_tiles（Phase 1.6 容器），
+		// 这里只需保证缓冲尺寸与网格一致（网格尺寸来自同一次反序列化的整数字段）。
 		if (!m_texturePath.empty()) {
 			// 触发纹理懒加载（ResourceManager 按路径缓存）
 			ResourceManager::Load<Texture>(m_texturePath);
@@ -34,12 +36,12 @@ namespace Shit {
 	}
 
 	void Tilemap::onFieldChanged(const std::string& fieldName) {
-		// 检查器直写单个字段后：网格尺寸/瓦片尺寸变化需重建缓冲，纹理变化需重载
+		// 检查器直写单个字段后：网格尺寸变化需重建缓冲，纹理变化需重载。
+		// m_tiles 自身的变化不需要任何后处理——它就是真值（容器字段直存）。
 		if (fieldName == "m_gridWidth" || fieldName == "m_gridHeight" ||
 			fieldName == "m_tileWidth" || fieldName == "m_tileHeight" ||
 			fieldName == "m_tileWorldSize") {
 			ensureTileBuffer();
-			syncGridData();
 		} else if (fieldName == "m_texturePath") {
 			if (!m_texturePath.empty()) {
 				ResourceManager::Load<Texture>(m_texturePath);
@@ -115,9 +117,13 @@ namespace Shit {
 					continue;
 				}
 
-				// 纹理源矩形（瓦片索引 → 纹理坐标）
-				src.x = static_cast<float>((tileId % tilesPerRow) * m_tileWidth);
-				src.y = static_cast<float>((tileId / tilesPerRow) * m_tileHeight);
+				// 纹理源矩形（瓦片索引 → 纹理坐标）。钳制上界：手改/损坏的网格数据可能含
+				// 超出纹理容量的 id——不钳制会让 src 越出纹理，SDL 拒绝并置错 → 每帧错误刷屏
+				const int rowsInTexture = static_cast<int>(texH) / m_tileHeight;
+				const int maxTileId = tilesPerRow * rowsInTexture - 1;
+				const int clampedId = (tileId > maxTileId) ? maxTileId : tileId;
+				src.x = static_cast<float>((clampedId % tilesPerRow) * m_tileWidth);
+				src.y = static_cast<float>((clampedId / tilesPerRow) * m_tileHeight);
 
 				dst.x = baseScreen.x + col * drawW;
 				dst.y = screenY;
@@ -160,7 +166,6 @@ namespace Shit {
 		m_gridWidth = cols;
 		m_gridHeight = rows;
 		ensureTileBuffer();
-		syncGridData();
 	}
 
 	void Tilemap::setTileWorldSize(const Vector2& size) {
@@ -175,7 +180,6 @@ namespace Shit {
 		if (col < 0 || row < 0 || col >= m_gridWidth || row >= m_gridHeight) return;
 		ensureTileBuffer();
 		m_tiles[row * m_gridWidth + col] = tileId;
-		syncGridData();
 	}
 
 	int Tilemap::getTile(int col, int row) const {
@@ -187,7 +191,6 @@ namespace Shit {
 
 	void Tilemap::clear() {
 		std::fill(m_tiles.begin(), m_tiles.end(), -1);
-		syncGridData();
 	}
 
 	bool Tilemap::isEmpty() const {
@@ -205,9 +208,9 @@ namespace Shit {
 		return count;
 	}
 
-	void Tilemap::setGridData(const std::string& data) {
-		m_gridData = data;
-		parseGridData();
+	void Tilemap::setTiles(std::vector<int> tiles) {
+		m_tiles = std::move(tiles);
+		ensureTileBuffer();
 	}
 
 	// ═══════════════════════════════════════════════════════════
@@ -221,53 +224,6 @@ namespace Shit {
 		} else if (m_tiles.size() > need) {
 			m_tiles.resize(need);
 		}
-	}
-
-	void Tilemap::parseGridData() {
-		// 格式：cols,rows,id0,id1,...
-		std::stringstream ss(m_gridData);
-		std::string token;
-		std::vector<int> values;
-		while (std::getline(ss, token, ',')) {
-			// 容错：跳过空 token（如末尾逗号）
-			if (token.empty()) continue;
-			try {
-				values.push_back(std::stoi(token));
-			} catch (...) {
-				values.push_back(-1);
-			}
-		}
-
-		if (values.size() >= 2) {
-			// 容错：负数/异常尺寸钳为 0——负值经 size_t 回绕会让 ensureTileBuffer
-			// 的 resize 得到天文数字，抛 bad_alloc 直接崩掉场景加载
-			m_gridWidth = std::max(0, values[0]);
-			m_gridHeight = std::max(0, values[1]);
-			ensureTileBuffer();
-			std::fill(m_tiles.begin(), m_tiles.end(), -1);
-			const size_t max = std::min(m_tiles.size(), values.size() - 2);
-			for (size_t i = 0; i < max; ++i) {
-				m_tiles[i] = values[2 + i];
-			}
-		} else {
-			// 无效/空数据 → 保持当前尺寸，全空格
-			ensureTileBuffer();
-			std::fill(m_tiles.begin(), m_tiles.end(), -1);
-		}
-	}
-
-	void Tilemap::syncGridData() {
-		std::string out;
-		out.reserve(2 + m_tiles.size() * 3);
-		out += std::to_string(m_gridWidth);
-		out += ',';
-		out += std::to_string(m_gridHeight);
-		out += ',';
-		for (size_t i = 0; i < m_tiles.size(); ++i) {
-			if (i != 0) out += ',';
-			out += std::to_string(m_tiles[i]);
-		}
-		m_gridData = std::move(out);
 	}
 
 } // namespace Shit

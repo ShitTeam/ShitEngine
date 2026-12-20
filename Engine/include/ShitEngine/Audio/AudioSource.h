@@ -43,7 +43,7 @@ namespace Shit {
 		void onStart() override;
 
 	private:
-		SHIT_META(({.displayName = "Audio Path", .tooltip = "音频资源路径（相对资源目录，如 resource/bgm.mp3）"}))
+		SHIT_META(({.displayName = "Audio Path", .tooltip = "音频资源路径（相对资源目录，如 resource/bgm.mp3）", .assetType = AssetType::Audio}))
 		std::string m_audioPath;
 		SHIT_META(({.displayName = "Loop", .tooltip = "循环播放"}))
 		bool m_loop = false;

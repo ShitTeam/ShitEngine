@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_JointType() {
-    Shit::ReflectType("JointType", sizeof(JointType))
+    Shit::ReflectType("JointType", sizeof(JointType), "Shit::JointType")
         .Value("Distance", 0)
         .Value("Revolute", 1)
         .Value("Weld", 2)

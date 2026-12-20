@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_RenderSystem() {
-    Shit::ReflectType("RenderSystem", sizeof(RenderSystem))
+    Shit::ReflectType("RenderSystem", sizeof(RenderSystem), "Shit::RenderSystem")
         .Base("System")
         .Factory<RenderSystem>()
         .Register<RenderSystem>();

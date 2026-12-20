@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_RendererComponent() {
-    Shit::ReflectType("RendererComponent", sizeof(RendererComponent))
+    Shit::ReflectType("RendererComponent", sizeof(RendererComponent), "Shit::RendererComponent")
         .Base("Component")
         .Field("m_zIndex",
             &Shit::RendererComponent::m_zIndex, "int")

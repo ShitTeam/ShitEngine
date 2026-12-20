@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_Joint2D() {
-    Shit::ReflectType("Joint2D", sizeof(Joint2D))
+    Shit::ReflectType("Joint2D", sizeof(Joint2D), "Shit::Joint2D")
         .Base("Component")
         .Field("m_type",
             &Shit::Joint2D::m_type, "JointType")

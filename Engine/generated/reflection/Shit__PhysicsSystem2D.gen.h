@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_PhysicsSystem2D() {
-    Shit::ReflectType("PhysicsSystem2D", sizeof(PhysicsSystem2D))
+    Shit::ReflectType("PhysicsSystem2D", sizeof(PhysicsSystem2D), "Shit::PhysicsSystem2D")
         .Base("System")
         .Field("m_gravity",
             &Shit::PhysicsSystem2D::m_gravity, "Vector2")

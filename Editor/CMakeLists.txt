@@ -1,6 +1,6 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.20)
 
-project(Editor VERSION 0.1 LANGUAGES CXX)
+project(Editor VERSION 1.4.2 LANGUAGES CXX)
 
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTOMOC ON)
@@ -19,6 +19,8 @@ set(PROJECT_SOURCES
         mainwindow.ui
         assetpaths.cpp
         assetpaths.h
+        fieldwidgets.cpp
+        fieldwidgets.h
         pathfieldwidget.cpp
         pathfieldwidget.h
         viewport.cpp

@@ -16,6 +16,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QCursor>
 #include <QDoubleSpinBox>
@@ -33,6 +34,8 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStyle>
@@ -50,62 +53,11 @@ namespace {
 
 using FieldMeta = Shit::FieldMeta;
 
-/// 取字段的编辑元数据（meta 可多个，用第一个非空 displayName 的，否则空）
+/// 取字段的编辑元数据（meta 可多个，用第一个）；只读判定与文件拖放目标都用到
 const FieldMeta* metaOf(const Shit::FieldInfo &field)
 {
     return field.meta.empty() ? nullptr : &field.meta[0];
 }
-
-/// 类型名归一化：引擎头内声明为 "Vector2"，插件全局类引用为 "Shit::Vector2"
-QString typeNameOf(const Shit::FieldInfo &field)
-{
-    const std::string &t = field.typeName;
-    const std::string prefix = "Shit::";
-    if (t.rfind(prefix, 0) == 0)
-        return QString::fromStdString(t.substr(prefix.size()));
-    return QString::fromStdString(t);
-}
-
-QString displayNameOf(const Shit::FieldInfo &field)
-{
-    if (const FieldMeta *m = metaOf(field); m && !m->displayName.empty())
-        return QString::fromStdString(m->displayName);
-    return QString::fromStdString(field.name);
-}
-
-/// 通用浮点编辑框（Vector2 分量用）
-QDoubleSpinBox *makeSpin(float value)
-{
-    auto *box = new QDoubleSpinBox;
-    box->setRange(-1e6, 1e6);
-    box->setSingleStep(0.1);
-    box->setDecimals(3);
-    box->setValue(value);
-    return box;
-}
-
-// ═══════════════════════════════════════════════════════════════
-// 组件引用字段（ComponentRef<T>）——拖拽赋引用
-// ═══════════════════════════════════════════════════════════════
-
-/// 类型名归一化（去 "Shit::" 前缀；扫描器 refType 与 TypeRegistry 注册名均无前缀，防御处理）
-QString normalizeTypeName(const std::string &name)
-{
-    QString q = QString::fromStdString(name);
-    return q.remove("Shit::");
-}
-
-/// component 能否赋给 refType 引用字段（沿反射基类链向上查找，与运行期 dynamic_cast 语义一致）
-bool isAssignable(const Shit::Component *component, const std::string &refType)
-{
-    const QString target = normalizeTypeName(refType);
-    const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*component)));
-    for (; ti; ti = ti->baseType) {
-        if (normalizeTypeName(ti->name) == target) return true;
-    }
-    return false;
-}
-
 /// 组件标题：可拖拽（按住拖动到任意引用字段赋引用）
 class ComponentHeaderLabel : public QLabel
 {
@@ -143,133 +95,6 @@ private:
     QByteArray m_dragData;
 };
 
-/// 组件引用字段的编辑控件：显示当前引用目标 + 拖放目标 + 清除按钮
-class RefFieldWidget : public QWidget
-{
-public:
-    using OnChanged = std::function<void()>;
-
-    RefFieldWidget(Shit::Component *obj, const Shit::FieldInfo &field, OnChanged onChanged, QWidget *parent)
-        : QWidget(parent)
-        , m_obj(obj)
-        , m_field(field)
-        , m_scene(obj && obj->getOwner() ? obj->getOwner()->getScene() : nullptr)
-        , m_onChanged(std::move(onChanged))
-    {
-        auto *layout = new QHBoxLayout(this);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(4);
-
-        m_label = new QLabel(this);
-        m_label->setFrameStyle(QFrame::StyledPanel);
-        m_label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        m_label->setMinimumHeight(22);
-        m_label->setToolTip(tr("把检查器里的组件标题、或场景树中的对象拖到这里赋引用"));
-
-        m_clear = new QToolButton(this);
-        m_clear->setText(tr("✕"));
-        m_clear->setToolTip(tr("清除引用"));
-
-        layout->addWidget(m_label, 1);
-        layout->addWidget(m_clear);
-
-        setAcceptDrops(true);
-
-        connect(m_clear, &QToolButton::clicked, this, [this] {
-            setFieldUuid(0);
-            refresh();
-            m_onChanged();
-        });
-
-        refresh();
-    }
-
-    /// 引擎 → 控件回读（检查器每帧 refresh 调用；目标销毁后自动显示 None）
-    void refresh()
-    {
-        const uint64_t uuid = fieldUuid();
-        const QString type = QString::fromStdString(m_field.refType);
-        if (!m_scene || uuid == 0) {
-            m_label->setText(tr("None (%1)").arg(type));
-            return;
-        }
-        Shit::Component *target = m_scene->componentByUuid(uuid);
-        if (!target) {
-            m_label->setText(tr("None (%1)").arg(type));   // 目标已销毁/跨场景
-            return;
-        }
-        const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*target)));
-        const QString typeName = ti ? normalizeTypeName(ti->name) : tr("?");
-        const QString ownerName = target->getOwner()
-            ? QString::fromStdString(target->getOwner()->getName()) : tr("?");
-        m_label->setText(QString("%1 (%2)").arg(ownerName, typeName));
-    }
-
-    /// 只读模式：隐藏清除按钮、拒绝拖放（readOnly 元数据的引用字段）
-    void setReadOnly(bool readOnly)
-    {
-        m_clear->setVisible(!readOnly);
-        setAcceptDrops(!readOnly);
-    }
-
-protected:
-    void dragEnterEvent(QDragEnterEvent *event) override
-    {
-        if (resolveDrop(event->mimeData()))
-            event->acceptProposedAction();
-    }
-
-    void dragMoveEvent(QDragMoveEvent *event) override
-    {
-        if (resolveDrop(event->mimeData()))
-            event->acceptProposedAction();
-    }
-
-    void dropEvent(QDropEvent *event) override
-    {
-        if (Shit::Component *target = resolveDrop(event->mimeData())) {
-            setFieldUuid(target->getUuid());
-            refresh();
-            m_onChanged();
-            event->acceptProposedAction();
-        }
-    }
-
-private:
-    uint64_t fieldUuid() const
-    {
-        uint64_t uuid = 0;
-        std::memcpy(&uuid, m_field.GetFieldPtr(m_obj), sizeof(uuid));
-        return uuid;
-    }
-
-    void setFieldUuid(uint64_t uuid)
-    {
-        std::memcpy(m_field.GetFieldPtr(m_obj), &uuid, sizeof(uuid));
-    }
-
-    /// 从拖拽数据解析出可赋值的组件（类型不符/跨场景/空返回 nullptr）
-    Shit::Component *resolveDrop(const QMimeData *mime) const
-    {
-        if (!mime || !m_scene || !mime->hasFormat(QString::fromLatin1(kDndComponentRef)))
-            return nullptr;
-        const auto items = decodeComponentRefs(mime->data(QString::fromLatin1(kDndComponentRef)));
-        for (const auto &item : items) {
-            const quint64 uuid = item.first;
-            Shit::Component *comp = m_scene->componentByUuid(uuid);
-            if (comp && isAssignable(comp, m_field.refType))
-                return comp;
-        }
-        return nullptr;
-    }
-
-    Shit::Component *m_obj;
-    Shit::FieldInfo m_field;
-    Shit::Scene *m_scene;
-    OnChanged m_onChanged;
-    QLabel *m_label;
-    QToolButton *m_clear;
-};
 
 } // namespace
 
@@ -286,6 +111,10 @@ Inspector::Inspector(QWidget *parent)
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
+
+    // Phase 1.8：注册内置字段控件工厂（幂等）。放在构造函数里而不是静态初始化，
+    // 因为工厂里构造 QWidget/连信号，必须在 QApplication 起来之后才安全。
+    registerBuiltinFieldWidgets();
 
     layout->addWidget(m_tabs);
     m_tabs->setDocumentMode(true);
@@ -418,6 +247,9 @@ void Inspector::setGameObject(Shit::GameObject *object)
         emit objectRenamed();             // undo commit（标签"重命名"）
     });
     m_readbacks.push_back([this, nameEdit] {
+        // 用户正在输入（有焦点未提交）时不回写：editingFinished 才提交，每帧 setText
+        // 会把未提交的输入抹掉（输入一个字符 ~16ms 后被旧值覆盖，改名基本不可用）
+        if (nameEdit->hasFocus()) return;
         // 播放中游戏逻辑改名 → 同步回显（blockSignals 防回显触发重命名提交）
         nameEdit->blockSignals(true);
         nameEdit->setText(QString::fromStdString(m_object->getName()));
@@ -437,6 +269,7 @@ void Inspector::setGameObject(Shit::GameObject *object)
         emit fieldCommitted();             // undo commit
     });
     m_readbacks.push_back([this, tagEdit] {
+        if (tagEdit->hasFocus()) return;   // 用户正在输入时不回写（同 nameEdit 守卫）
         tagEdit->blockSignals(true);
         tagEdit->setText(QString::fromStdString(m_object->getTag()));
         tagEdit->blockSignals(false);
@@ -451,7 +284,7 @@ void Inspector::setGameObject(Shit::GameObject *object)
     object->forEachComponent([this](Shit::Component *component) {
         if (!component) return;
 
-        const Shit::TypeInfo *typeInfo = Shit::TypeRegistry::Get(std::type_index(typeid(*component)));
+        const Shit::TypeInfo *typeInfo = component->getTypeInfo();
         if (!typeInfo || typeInfo->fields.empty())
             return; // 无反射元数据（如编辑器自定义 Behavior），跳过
 
@@ -515,8 +348,14 @@ void Inspector::setGameObject(Shit::GameObject *object)
                     &Inspector::openAnimatorEditorRequested);
         }
         else {
+            FieldHost host;
+            host.obj = component;
+            host.sceneOwner = component;
+            host.notifyChanged = [component](const std::string &n) { component->onFieldChanged(n); };
+            host.onEditBegin = [this] { emit fieldEdited(); };
+            host.onEditCommit = [this] { emit fieldCommitted(); };
             for (const Shit::FieldInfo &field : typeInfo->fields) {
-                addFieldRow(field, component);
+                addFieldRow(field, host, m_form, m_readbacks);
                 ++m_fieldCount;
             }
         }
@@ -602,15 +441,23 @@ bool Inspector::findFileDropTarget(const QString &filePath, Shit::Component **ou
     const Shit::FieldInfo *hitField = nullptr;
 
     m_object->forEachComponent([&](Shit::Component *comp) {
-        const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*comp)));
+        const Shit::TypeInfo *ti = comp->getTypeInfo();
         if (!ti) return;
         for (const auto &field : ti->fields) {
-            if (typeNameOf(field) != "std::string") continue;
+            // Phase 1.5：按 FieldKind 判定而不是比类型名——托管组件的 string 字段
+            // 在 C++ 侧没有 "std::string" 这个拼写，但有 FieldKind::String。
+            // Phase 1.7：资产引用字段（AssetRef）载荷同样是字符串，一并纳入。
+            if (!Shit::IsStringLikeKind(field.effectiveKind())) continue;
+            if (!field.write) continue;   // 写不了的字段（只读/无访问器）不接受拖放
             if (const FieldMeta *m = metaOf(field); m && m->readOnly) continue;
             stringFields.emplace_back(comp, &field);
-            // 字段语义（图片/音频/字体/动画/场景/预置体）与拖入扩展名匹配
-            const PathFieldSpec spec = pathSpecForFieldName(field.name);
-            if (spec.isPath && spec.suffixes.contains(ext)) {
+            // 语义匹配：显式 assetType 优先（1.7），字段名关键字兜底
+            PathFieldSpec spec;
+            if (const FieldMeta *m = metaOf(field); m && m->assetType != Shit::AssetType::None)
+                spec = pathSpecForAssetType(m->assetType);
+            else
+                spec = pathSpecForFieldName(field.name);
+            if (spec.isPath && (spec.suffixes.isEmpty() || spec.suffixes.contains(ext))) {
                 hitComp = comp;
                 hitField = &field;
             }
@@ -689,10 +536,16 @@ void Inspector::dropEvent(QDropEvent *event)
         Shit::FieldInfo field;
         if (!findFileDropTarget(path, &comp, &field)) continue;
 
-        // 与检查器其他编辑一致：先撤销 begin，写回规范化（项目内相对）路径，再提交
+        // 与检查器其他编辑一致：先撤销 begin，写回规范化（项目内相对）路径，再提交。
+        // 写值走统一入口（Phase 1.5），不再 reinterpret_cast<std::string*> 直写内存。
         emit fieldEdited();
-        *reinterpret_cast<std::string *>(field.GetFieldPtr(comp)) =
-            AssetPaths::toRelative(path).toStdString();
+        if (!field.WriteValue(comp, Shit::FieldValue::MakeString(
+                                       AssetPaths::toRelative(path).toStdString()))) {
+            // 字段不可写（无访问器）：撤销事务作废，不改任何状态
+            ST_WARN("[Inspector] 文件拖入失败：字段不可写 {}.{}",
+                    comp->getOwner() ? comp->getOwner()->getName() : "?", field.name);
+            continue;
+        }
         comp->onFieldChanged(field.name);
         emit fieldCommitted();
 
@@ -829,7 +682,10 @@ void Inspector::buildSceneSystemPanel()
             fieldHeader->setStyleSheet("font-size: 11px; color: #7a8a9a; padding: 2px 0;");
             fieldsFormLayout->addRow(fieldHeader);
 
-            const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*sys)));
+            // System 不是 Component，没有 getTypeInfo() —— 按它自己的稳定 typeId 反查。
+            // （System 没有托管对等物：托管脚本只能做组件，做不了系统，所以这里
+            //  不存在"一个 C++ 类服务 N 个类型"的问题，按 typeId 查就够了。）
+            const Shit::TypeInfo *ti = Shit::TypeRegistry::GetById(sys->getTypeId());
             if (ti) {
                 for (const auto& field : ti->fields) {
                     addSystemFieldRow(field, sys);
@@ -917,363 +773,122 @@ void Inspector::setSystemPriority(const std::string &typeName, int priority)
 
 void Inspector::addSystemFieldRow(const Shit::FieldInfo &field, Shit::System *sys)
 {
-    // 复用 addFieldRow 的字段编辑逻辑，但用 System* 替代 Component*
-    const bool readOnly = metaOf(field) && metaOf(field)->readOnly;
-    const QString name = displayNameOf(field);
-    if (readOnly) {
-        QString val = QString("<%1>").arg(QString::fromStdString(field.typeName));
-        // 尝试读取
-        void *ptr = field.GetFieldPtr(sys);
-        if (field.typeName == "float") val = QString::number(*reinterpret_cast<float*>(ptr));
-        else if (field.typeName == "int") val = QString::number(*reinterpret_cast<int*>(ptr));
-        else if (field.typeName == "bool") val = *reinterpret_cast<bool*>(ptr) ? tr("是") : tr("否");
-        else if (field.typeName == "Vector2") {
-            auto *v = reinterpret_cast<Shit::Vector2*>(ptr);
-            val = QString("(%1, %2)").arg(v->x).arg(v->y);
-        }
-        else if (field.typeName == "std::string") val = QString::fromStdString(*reinterpret_cast<std::string*>(ptr));
-        m_systemFieldsForm->addRow(name, new QLabel(val, m_content));
-        return;
-    }
-
-    if (field.typeName == "float") {
-        auto *box = new QDoubleSpinBox(m_content);
-        const FieldMeta *m = metaOf(field);
-        box->setRange(m && m->range.min != m->range.max ? m->range.min : -1e6,
-                      m && m->range.min != m->range.max ? m->range.max : 1e6);
-        box->setSingleStep(m && m->step > 0.0f ? m->step : 0.1f);
-        box->setDecimals(3);
-        box->setValue(*reinterpret_cast<float*>(field.GetFieldPtr(sys)));
-        connect(box, &QDoubleSpinBox::valueChanged, this, [this, sys, field](double v) {
-            emit fieldEdited();   // 先 begin（undo before 快照取改前状态）再写值
-            *reinterpret_cast<float*>(field.GetFieldPtr(sys)) = static_cast<float>(v);
-            sys->onFieldChanged(field.name);
-        });
-        connect(box, &QDoubleSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_systemFieldsForm->addRow(name, box);
-        m_systemReadbacks.push_back([box, sys, field] {
-            box->blockSignals(true);
-            box->setValue(*reinterpret_cast<float*>(field.GetFieldPtr(sys)));
-            box->blockSignals(false);
-        });
-    }
-    else if (field.typeName == "int" && field.size == sizeof(int)) {
-        auto *box = new QSpinBox(m_content);
-        box->setRange(std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
-        box->setValue(*reinterpret_cast<int*>(field.GetFieldPtr(sys)));
-        connect(box, &QSpinBox::valueChanged, this, [this, sys, field](int v) {
-            emit fieldEdited();
-            *reinterpret_cast<int*>(field.GetFieldPtr(sys)) = v;
-            sys->onFieldChanged(field.name);
-        });
-        connect(box, &QSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_systemFieldsForm->addRow(name, box);
-        m_systemReadbacks.push_back([box, sys, field] {
-            box->blockSignals(true);
-            box->setValue(*reinterpret_cast<int*>(field.GetFieldPtr(sys)));
-            box->blockSignals(false);
-        });
-    }
-    else if (field.typeName == "bool") {
-        auto *check = new QCheckBox(m_content);
-        check->setChecked(*reinterpret_cast<bool*>(field.GetFieldPtr(sys)));
-        connect(check, &QCheckBox::toggled, this, [this, sys, field](bool on) {
-            emit fieldEdited();
-            *reinterpret_cast<bool*>(field.GetFieldPtr(sys)) = on;
-            sys->onFieldChanged(field.name);
-            emit fieldCommitted();
-        });
-        m_systemFieldsForm->addRow(name, check);
-        m_systemReadbacks.push_back([check, sys, field] {
-            check->blockSignals(true);
-            check->setChecked(*reinterpret_cast<bool*>(field.GetFieldPtr(sys)));
-            check->blockSignals(false);
-        });
-    }
-    else if (field.typeName == "Vector2") {
-        auto *p = reinterpret_cast<Shit::Vector2*>(field.GetFieldPtr(sys));
-        auto *xBox = makeSpin(p->x);
-        auto *yBox = makeSpin(p->y);
-        connect(xBox, &QDoubleSpinBox::valueChanged, this, [this, sys, field](double v) {
-            emit fieldEdited();
-            reinterpret_cast<Shit::Vector2*>(field.GetFieldPtr(sys))->x = static_cast<float>(v);
-            sys->onFieldChanged(field.name);
-        });
-        connect(yBox, &QDoubleSpinBox::valueChanged, this, [this, sys, field](double v) {
-            emit fieldEdited();
-            reinterpret_cast<Shit::Vector2*>(field.GetFieldPtr(sys))->y = static_cast<float>(v);
-            sys->onFieldChanged(field.name);
-        });
-        connect(xBox, &QDoubleSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        connect(yBox, &QDoubleSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        auto *row = new QWidget(m_content);
-        auto *layout = new QHBoxLayout(row);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->addWidget(xBox);
-        layout->addWidget(yBox);
-        m_systemFieldsForm->addRow(name, row);
-        m_systemReadbacks.push_back([xBox, yBox, sys, field] {
-            auto *p = reinterpret_cast<Shit::Vector2*>(field.GetFieldPtr(sys));
-            xBox->blockSignals(true);
-            yBox->blockSignals(true);
-            xBox->setValue(p->x);
-            yBox->setValue(p->y);
-            xBox->blockSignals(false);
-            yBox->blockSignals(false);
-        });
-    }
-    else if (field.typeName == "std::string") {
-        auto *p = reinterpret_cast<std::string*>(field.GetFieldPtr(sys));
-        auto *edit = new QLineEdit(QString::fromStdString(*p), m_content);
-        connect(edit, &QLineEdit::textChanged, this, [this, sys, field](const QString &text) {
-            emit fieldEdited();
-            *reinterpret_cast<std::string*>(field.GetFieldPtr(sys)) = text.toStdString();
-            sys->onFieldChanged(field.name);
-        });
-        connect(edit, &QLineEdit::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_systemFieldsForm->addRow(name, edit);
-        m_systemReadbacks.push_back([edit, sys, field] {
-            edit->blockSignals(true);
-            edit->setText(QString::fromStdString(*reinterpret_cast<std::string*>(field.GetFieldPtr(sys))));
-            edit->blockSignals(false);
-        });
-    }
-    else {
-        // 枚举或未知类型：只读展示
-        const Shit::TypeInfo *enumType = Shit::TypeRegistry::Get(field.typeName);
-        if (enumType && !enumType->enumValues.empty()) {
-            auto *combo = new QComboBox(m_content);
-            const int cur = *reinterpret_cast<int*>(field.GetFieldPtr(sys));
-            int sel = 0;
-            for (size_t i = 0; i < enumType->enumValues.size(); ++i) {
-                combo->addItem(QString::fromStdString(enumType->enumValues[i].name),
-                               static_cast<int>(enumType->enumValues[i].value));
-                if (enumType->enumValues[i].value == cur) sel = static_cast<int>(i);
-            }
-            combo->setCurrentIndex(sel);
-            connect(combo, &QComboBox::currentIndexChanged, this, [this, sys, field, combo]() {
-                emit fieldEdited();
-                *reinterpret_cast<int*>(field.GetFieldPtr(sys)) = combo->currentData().toInt();
-                sys->onFieldChanged(field.name);
-                emit fieldCommitted();
-            });
-            m_systemFieldsForm->addRow(name, combo);
-            m_systemReadbacks.push_back([combo, sys, field] {
-                const int v = *reinterpret_cast<int*>(field.GetFieldPtr(sys));
-                const int idx = combo->findData(v);
-                combo->blockSignals(true);
-                combo->setCurrentIndex(idx >= 0 ? idx : 0);
-                combo->blockSignals(false);
-            });
-        } else {
-            m_systemFieldsForm->addRow(name, new QLabel(QString("<%1>").arg(typeNameOf(field)), m_content));
-        }
-    }
+    // 系统字段与组件字段共用同一套控件（Phase 1.5 合并了此前两份逐行重复的实现）。
+    // 系统没有场景归属，引用字段拿不到按 UUID 解析目标的上下文 → sceneOwner 留空。
+    FieldHost host;
+    host.obj = sys;
+    host.sceneOwner = nullptr;
+    host.notifyChanged = [sys](const std::string &n) { sys->onFieldChanged(n); };
+    host.onEditBegin = [this] { emit fieldEdited(); };
+    host.onEditCommit = [this] { emit fieldCommitted(); };
+    addFieldRow(field, host, m_systemFieldsForm, m_systemReadbacks);
 }
 
-void Inspector::addFieldRow(const Shit::FieldInfo &field, Shit::Component *obj)
+void Inspector::addFieldRow(const Shit::FieldInfo &field, const FieldHost &host,
+                            QFormLayout *form, std::vector<std::function<void()>> &readbacks)
 {
-    const bool readOnly = metaOf(field) && metaOf(field)->readOnly;
-    const QString name = displayNameOf(field);
+    if (!form || !host.obj) return;
 
-    // 组件引用字段（ComponentRef<T>）→ 拖拽引用控件
-    // 防御：ComponentRef<T> 恒为 8 字节；size 不符（扫描器误解析等）时回退普通只读展示
-    if (field.isReference() && field.size == sizeof(uint64_t)) {
-        if (readOnly) {
-            auto *w = new RefFieldWidget(obj, field, [] {}, m_content);
-            w->setReadOnly(true);
-            m_form->addRow(name, w);
-            m_readbacks.push_back([w] { w->refresh(); });
-            return;
+    // 按值捕获：FieldInfo 自带访问器（std::function），复制一份比每次跨帧解引用
+    // 类型表里的元素更稳（类型表在热重载时就地更新）。
+    Shit::FieldInfo f = field;
+    void *obj = host.obj;
+    QWidget *parent = form->parentWidget();
+
+    // 只读判定有两条来源，缺一不可：
+    //   - 元数据 readOnly（编辑器显示语义，不决定是否落盘）；
+    //   - 没有 write 访问器（无 setter 的属性 / 不透明类型）——这类字段**写不了**，
+    //     渲染成可编辑控件只会让用户输入被静默丢弃。
+    const FieldMeta *meta = metaOf(f);
+    const bool readOnly = (meta && meta->readOnly) || !f.write;
+
+    // ── 写值（统一入口）──────────────────────────────
+    // onEditBegin 必须在写值之前：撤销栈的 before 快照要拍到改前状态。
+    auto write = [f, obj, host](const Shit::FieldValue &v) {
+        if (host.onEditBegin) host.onEditBegin();
+        if (f.WriteValue(obj, v)) {
+            if (host.notifyChanged) host.notifyChanged(f.name);
         }
-        auto *widget = new RefFieldWidget(obj, field, [this] {
-            emit fieldEdited();
-            emit fieldCommitted();
-        }, m_content);
-        m_form->addRow(name, widget);
-        m_readbacks.push_back([widget] { widget->refresh(); });
+    };
+
+    // ── 读-改-写（复合值：Vector2 / Color / Rect / 将来的容器）──
+    auto mutate = [f, obj, host](const std::function<void(Shit::FieldValue &)> &fn) {
+        Shit::FieldValue v = f.ReadValue(obj);
+        if (v.kind == Shit::FieldKind::Unknown) return;
+        fn(v);
+        if (host.onEditBegin) host.onEditBegin();
+        if (f.WriteValue(obj, v)) {
+            if (host.notifyChanged) host.notifyChanged(f.name);
+        }
+    };
+
+    auto commit = [host] {
+        if (host.onEditCommit) host.onEditCommit();
+    };
+
+    // ── 只读展示（值仍每帧回读：播放态运行值实时可见）──
+    // 注意这只对"可读"的字段有意义；不可编解码的字段连读都不能读，走下面的占位分支。
+    auto addReadOnlyLabel = [&] {
+        auto *label = new QLabel(parent);
+        auto refreshLabel = [label, f, obj] {
+            const Shit::FieldValue v = f.ReadValue(obj);
+            label->setText(v.kind == Shit::FieldKind::Unknown ? fieldPlaceholder(f)
+                                                              : formatFieldValue(v));
+        };
+        refreshLabel();
+        form->addRow(fieldDisplayName(f), label);
+        readbacks.push_back(refreshLabel);
+    };
+
+    // ═══════════════════════════════════════════════════════
+    // 注册表的 kind 判定与 `FieldCodec` 严格一致：`refType` 非空即按
+    // `ComponentRef` 处理。`refType` 是扫描器显式标记的，比类型名/kind 推导可靠；
+    // 手写 `FieldInfo`（只填 typeName）的引用字段也不会退化成"不可编解码"。
+    // ═══════════════════════════════════════════════════════
+    const Shit::FieldKind kind = f.isReference() ? Shit::FieldKind::ComponentRef
+                                                 : f.effectiveKind();
+
+    // 不可编解码的字段（指针 / SDL_FRect / Sprite / 容器…）
+    // 只显示类型名占位，**绝不**尝试读值——按错误宽度读就是内存破坏。
+    if (kind == Shit::FieldKind::Unknown) {
+        form->addRow(fieldDisplayName(f), new QLabel(fieldPlaceholder(f), parent));
         return;
     }
 
     if (readOnly) {
-        m_form->addRow(name, new QLabel(fieldToString(field, obj), m_content));
+        addReadOnlyLabel();
         return;
     }
 
-    if (typeNameOf(field) == "float") {
-        auto *box = new QDoubleSpinBox(m_content);
-        const FieldMeta *m = metaOf(field);
-        if (m && m->range.min != m->range.max)
-            box->setRange(m->range.min, m->range.max);
-        else
-            box->setRange(-1e6, 1e6);
-        box->setSingleStep(m && m->step > 0.0f ? m->step : 0.1f);
-        box->setDecimals(3);
-        box->setValue(*reinterpret_cast<float *>(field.GetFieldPtr(obj)));
-        connect(box, &QDoubleSpinBox::valueChanged, this, [this, obj, field](double v) {
-            emit fieldEdited();   // 先 begin（undo before 快照取改前状态）再写值
-            *reinterpret_cast<float *>(field.GetFieldPtr(obj)) = static_cast<float>(v);
-            obj->onFieldChanged(field.name);
-        });
-        connect(box, &QDoubleSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_form->addRow(name, box);
-        m_readbacks.push_back([box, obj, field] {
-            box->blockSignals(true);
-            box->setValue(*reinterpret_cast<float *>(field.GetFieldPtr(obj)));
-            box->blockSignals(false);
-        });
+    // ═══════════════════════════════════════════════════════
+    // 按 kind 查控件工厂（Phase 1.8）。
+    // 加一种 `FieldKind` 只需在 fieldwidgets.cpp 里注册一个工厂，
+    // **不需要**回来改这里——这是 Unity `PropertyDrawer` 的等价物。
+    // ═══════════════════════════════════════════════════════
+    const FieldWidgetFactory *factory = fieldWidgetFactoryFor(kind);
+    if (!factory) {
+        // 未注册 kind 的兜底：占位，绝不按猜的宽度读值
+        form->addRow(fieldDisplayName(f), new QLabel(fieldPlaceholder(f), parent));
+        return;
     }
-    else if (typeNameOf(field) == "int" && field.size == sizeof(int)) {
-        // size 校验：libclang 会把解析失败的模板字段（std::vector 等）退化为
-        // "int"，此时 size 为真实对象大小（如 24），按 4 字节读写会损坏内存 → 只读展示
-        auto *box = new QSpinBox(m_content);
-        box->setRange(std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
-        box->setValue(*reinterpret_cast<int *>(field.GetFieldPtr(obj)));
-        connect(box, &QSpinBox::valueChanged, this, [this, obj, field](int v) {
-            emit fieldEdited();
-            *reinterpret_cast<int *>(field.GetFieldPtr(obj)) = v;
-            obj->onFieldChanged(field.name);
-        });
-        connect(box, &QSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_form->addRow(name, box);
-        m_readbacks.push_back([box, obj, field] {
-            box->blockSignals(true);
-            box->setValue(*reinterpret_cast<int *>(field.GetFieldPtr(obj)));
-            box->blockSignals(false);
-        });
-    }
-    else if (typeNameOf(field) == "bool") {
-        auto *check = new QCheckBox(m_content);
-        check->setChecked(*reinterpret_cast<bool *>(field.GetFieldPtr(obj)));
-        connect(check, &QCheckBox::toggled, this, [this, obj, field](bool on) {
-            emit fieldEdited();
-            *reinterpret_cast<bool *>(field.GetFieldPtr(obj)) = on;
-            obj->onFieldChanged(field.name);
-            emit fieldCommitted();
-        });
-        m_form->addRow(name, check);
-        m_readbacks.push_back([check, obj, field] {
-            check->blockSignals(true);
-            check->setChecked(*reinterpret_cast<bool *>(field.GetFieldPtr(obj)));
-            check->blockSignals(false);
-        });
-    }
-    else if (typeNameOf(field) == "Vector2") {
-        auto *p = reinterpret_cast<Shit::Vector2 *>(field.GetFieldPtr(obj));
-        auto *xBox = makeSpin(p->x);
-        auto *yBox = makeSpin(p->y);
-        connect(xBox, &QDoubleSpinBox::valueChanged, this, [this, obj, field](double v) {
-            emit fieldEdited();
-            reinterpret_cast<Shit::Vector2 *>(field.GetFieldPtr(obj))->x = static_cast<float>(v);
-            obj->onFieldChanged(field.name);
-        });
-        connect(yBox, &QDoubleSpinBox::valueChanged, this, [this, obj, field](double v) {
-            emit fieldEdited();
-            reinterpret_cast<Shit::Vector2 *>(field.GetFieldPtr(obj))->y = static_cast<float>(v);
-            obj->onFieldChanged(field.name);
-        });
-        connect(xBox, &QDoubleSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        connect(yBox, &QDoubleSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        auto *row = new QWidget(m_content);
-        auto *layout = new QHBoxLayout(row);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->addWidget(xBox);
-        layout->addWidget(yBox);
-        m_form->addRow(name, row);
-        m_readbacks.push_back([xBox, yBox, obj, field] {
-            auto *p = reinterpret_cast<Shit::Vector2 *>(field.GetFieldPtr(obj));
-            xBox->blockSignals(true);
-            yBox->blockSignals(true);
-            xBox->setValue(p->x);
-            yBox->setValue(p->y);
-            xBox->blockSignals(false);
-            yBox->blockSignals(false);
-        });
-    }
-    else if (typeNameOf(field) == "std::string") {
-        auto *p = reinterpret_cast<std::string *>(field.GetFieldPtr(obj));
-        // 路径类字段（字段名语义命中）→ 统一路径控件：拖拽填充 + 浏览选择 + 手输解析，
-        // 提交值经 AssetPaths 规范化（项目内相对存储），一次一提交接撤销栈
-        if (const PathFieldSpec spec = pathSpecForFieldName(field.name); spec.isPath && !readOnly) {
-            auto *pathField = new PathFieldWidget(spec, m_content);
-            pathField->setPath(QString::fromStdString(*p));
-            connect(pathField, &PathFieldWidget::pathCommitted, this,
-                    [this, obj, field, p](const QString &stored) {
-                        emit fieldEdited();               // undo begin（须在修改前）
-                        *p = stored.toStdString();
-                        obj->onFieldChanged(field.name);
-                        emit fieldCommitted();             // undo commit
-                    });
-            m_form->addRow(name, pathField);
-            m_readbacks.push_back([pathField, p] {
-                pathField->setPath(QString::fromStdString(*p));
-            });
-        }
-        else {
-            auto *edit = new QLineEdit(QString::fromStdString(*p), m_content);
-            connect(edit, &QLineEdit::textChanged, this, [this, obj, field](const QString &text) {
-                emit fieldEdited();
-                *reinterpret_cast<std::string *>(field.GetFieldPtr(obj)) = text.toStdString();
-                obj->onFieldChanged(field.name);
-            });
-            connect(edit, &QLineEdit::editingFinished, this, [this] { emit fieldCommitted(); });
-            m_form->addRow(name, edit);
-            m_readbacks.push_back([edit, obj, field] {
-                edit->blockSignals(true);
-                edit->setText(QString::fromStdString(*reinterpret_cast<std::string *>(field.GetFieldPtr(obj))));
-                edit->blockSignals(false);
-            });
-        }
-    }
-    else {
-        // 枚举或未知类型：优先尝试枚举下拉，否则只读展示
-        const Shit::TypeInfo *enumType = Shit::TypeRegistry::Get(typeNameOf(field).toStdString());
-        if (enumType && !enumType->enumValues.empty()) {
-            auto *combo = new QComboBox(m_content);
-            const int cur = *reinterpret_cast<int *>(field.GetFieldPtr(obj));
-            int sel = 0;
-            for (size_t i = 0; i < enumType->enumValues.size(); ++i) {
-                combo->addItem(QString::fromStdString(enumType->enumValues[i].name),
-                               static_cast<int>(enumType->enumValues[i].value));
-                if (enumType->enumValues[i].value == cur) sel = static_cast<int>(i);
-            }
-            combo->setCurrentIndex(sel);
-            connect(combo, &QComboBox::currentIndexChanged, this, [this, obj, field, combo]() {
-                emit fieldEdited();
-                *reinterpret_cast<int *>(field.GetFieldPtr(obj)) = combo->currentData().toInt();
-                obj->onFieldChanged(field.name);
-                emit fieldCommitted();
-            });
-            m_form->addRow(name, combo);
-            m_readbacks.push_back([combo, obj, field] {
-                const int v = *reinterpret_cast<int *>(field.GetFieldPtr(obj));
-                const int idx = combo->findData(v);
-                combo->blockSignals(true);
-                combo->setCurrentIndex(idx >= 0 ? idx : 0);
-                combo->blockSignals(false);
-            });
-        } else {
-            m_form->addRow(name, new QLabel(fieldToString(field, obj), m_content));
-        }
-    }
-}
 
-QString Inspector::fieldToString(const Shit::FieldInfo &field, Shit::Component *obj) const
-{
-    void *ptr = field.GetFieldPtr(obj);
-    if (typeNameOf(field) == "float")
-        return QString::number(*reinterpret_cast<float *>(ptr), 'g', 4);
-    if (typeNameOf(field) == "int")
-        return QString::number(*reinterpret_cast<int *>(ptr));
-    if (typeNameOf(field) == "bool")
-        return *reinterpret_cast<bool *>(ptr) ? tr("是") : tr("否");
-    if (typeNameOf(field) == "Vector2") {
-        auto *v = reinterpret_cast<Shit::Vector2 *>(ptr);
-        return QString("(%1, %2)").arg(v->x).arg(v->y);
+    FieldEditContext ctx;
+    ctx.obj = obj;
+    ctx.field = f;
+    ctx.parent = parent;
+    ctx.sceneOwner = host.sceneOwner;
+    ctx.readOnly = readOnly;
+    ctx.write = write;
+    ctx.mutate = mutate;
+    ctx.commit = commit;
+
+    FieldWidgetResult result = (*factory)(ctx);
+    if (!result.widget) {
+        form->addRow(fieldDisplayName(f), new QLabel(fieldPlaceholder(f), parent));
+        return;
     }
-    if (typeNameOf(field) == "std::string")
-        return QString::fromStdString(*reinterpret_cast<std::string *>(ptr));
-    return QString("<%1>").arg(typeNameOf(field));
+    form->addRow(fieldDisplayName(f), result.widget);
+    if (result.readback) readbacks.push_back(std::move(result.readback));
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1282,122 +897,50 @@ QString Inspector::fieldToString(const Shit::FieldInfo &field, Shit::Component *
 
 void Inspector::addPropertyRow(const Shit::PropertyInfo &prop, Shit::Component *obj)
 {
-    // 获取属性元数据（取第一个非空 displayName）
-    const FieldMeta *m = nullptr;
-    if (!prop.meta.empty()) m = &prop.meta[0];
+    // Phase 1.5：把 getter/setter 包成一个**虚拟 FieldInfo**，复用字段编辑器。
+    //
+    // 为什么这样做而不是再写一套属性控件：属性与字段的编辑语义完全相同（同一个
+    // `FieldKind`、同一套元数据、同一条撤销路径）。此前它们各有一份实现，
+    // 结果是属性这边永远比字段少几种类型——`Vector2`/`Color`/枚举属性压根没有
+    // 控件，只能显示 `<Type>`。代理之后，**属性自动获得字段的全部控件**，
+    // 新增一种 FieldKind 时也不用改两处。
+    if (!prop.getter || !obj) return;
 
-    const QString name = m && !m->displayName.empty()
-        ? QString::fromStdString(m->displayName)
-        : QString::fromStdString(prop.name);
+    Shit::FieldInfo proxy;
+    proxy.name = prop.name;
+    proxy.typeName = prop.typeName;
+    proxy.meta = prop.meta;
+    proxy.kind = prop.kind;
 
-    const bool readOnly = m && m->readOnly;
-    const QString typeName = QString::fromStdString(prop.typeName);
+    // getter 的契约是「返回指向线程局部槽位的指针」——访问器把它变成 FieldValue。
+    // 槽位在下一次 getter 调用时就会被覆盖，所以必须**立即**转成 FieldValue
+    // （按值持有），不能缓存那个指针。
+    proxy.read = [prop](const void *o) -> Shit::FieldValue {
+        if (!o) return Shit::FieldValue{};
+        const void *slot = prop.getter(const_cast<void *>(o));
+        if (!slot) return Shit::FieldValue{};
+        return Shit::ReadRawValue(slot, prop.kind);
+    };
 
-    // 通过 getter 读取当前值
-    void *value = prop.getter(obj);
-
-    if (readOnly || prop.setter == nullptr) {
-        // 只读：显示为标签（每帧回读刷新，运行态实时值可见）
-        auto *label = new QLabel(m_content);
-        auto formatValue = [typeName](void *v) -> QString {
-            if (!v) return QString();
-            if (typeName == "float")
-                return QString::number(*static_cast<float *>(v), 'g', 4);
-            if (typeName == "int")
-                return QString::number(*static_cast<int *>(v));
-            if (typeName == "bool")
-                return *static_cast<bool *>(v) ? QObject::tr("是") : QObject::tr("否");
-            return QStringLiteral("<%1>").arg(typeName);
+    // setter 的契约是「接收指向真实类型对象的指针」：临时量由 WithRawValue 构造
+    // （std::string 这类非平凡类型无法 memcpy 出来）。无 setter 的属性不装 write，
+    // 字段编辑器据 `!f.write` 自动降级为只读展示。
+    if (prop.setter) {
+        proxy.write = [prop](void *o, const Shit::FieldValue &v) -> bool {
+            if (!o) return false;
+            return Shit::WithRawValue(prop.kind, v, [&prop, o](const void *p) {
+                prop.setter(o, p);
+            });
         };
-        label->setText(formatValue(value));
-        m_form->addRow(name, label);
-        m_readbacks.push_back([label, prop, obj, formatValue] {
-            label->setText(formatValue(prop.getter(obj)));
-        });
-        return;
     }
 
-    if (typeName == "float") {
-        auto *box = new QDoubleSpinBox(m_content);
-        if (m && m->range.min != m->range.max)
-            box->setRange(m->range.min, m->range.max);
-        else
-            box->setRange(-1e6, 1e6);
-        box->setSingleStep(m && m->step > 0.0f ? m->step : 0.1f);
-        box->setDecimals(3);
-        box->setValue(*static_cast<float *>(value));
-        connect(box, &QDoubleSpinBox::valueChanged, this, [this, obj, prop](double v) {
-            // 先 begin（undo before 快照取改前状态）再写值——顺序颠倒会使单步编辑不入撤销栈
-            emit fieldEdited();
-            float fv = static_cast<float>(v);
-            prop.setter(obj, &fv);
-        });
-        connect(box, &QDoubleSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_form->addRow(name, box);
-        m_readbacks.push_back([box, prop, obj] {
-            box->blockSignals(true);
-            void *v = prop.getter(obj);
-            box->setValue(*static_cast<float *>(v));
-            box->blockSignals(false);
-        });
-    }
-    else if (typeName == "int") {
-        auto *box = new QSpinBox(m_content);
-        if (m && m->range.min != m->range.max)
-            box->setRange(static_cast<int>(m->range.min), static_cast<int>(m->range.max));
-        else
-            box->setRange(std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
-        box->setValue(*static_cast<int *>(value));
-        connect(box, &QSpinBox::valueChanged, this, [this, obj, prop](int v) {
-            emit fieldEdited();
-            prop.setter(obj, &v);
-        });
-        connect(box, &QSpinBox::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_form->addRow(name, box);
-        m_readbacks.push_back([box, prop, obj] {
-            box->blockSignals(true);
-            void *v = prop.getter(obj);
-            box->setValue(*static_cast<int *>(v));
-            box->blockSignals(false);
-        });
-    }
-    else if (typeName == "bool") {
-        auto *check = new QCheckBox(m_content);
-        check->setChecked(*static_cast<bool *>(value));
-        connect(check, &QCheckBox::toggled, this, [this, obj, prop](bool on) {
-            emit fieldEdited();
-            prop.setter(obj, &on);
-            emit fieldCommitted();
-        });
-        m_form->addRow(name, check);
-        m_readbacks.push_back([check, prop, obj] {
-            check->blockSignals(true);
-            void *v = prop.getter(obj);
-            check->setChecked(*static_cast<bool *>(v));
-            check->blockSignals(false);
-        });
-    }
-    else if (typeName == "std::string") {
-        auto *str = static_cast<std::string *>(value);
-        auto *edit = new QLineEdit(QString::fromStdString(*str), m_content);
-        connect(edit, &QLineEdit::textChanged, this, [this, obj, prop](const QString &text) {
-            emit fieldEdited();
-            std::string s = text.toStdString();
-            prop.setter(obj, &s);
-        });
-        connect(edit, &QLineEdit::editingFinished, this, [this] { emit fieldCommitted(); });
-        m_form->addRow(name, edit);
-        m_readbacks.push_back([edit, prop, obj] {
-            edit->blockSignals(true);
-            void *v = prop.getter(obj);
-            edit->setText(QString::fromStdString(*static_cast<std::string *>(v)));
-            edit->blockSignals(false);
-        });
-    }
-    else {
-        // 未知类型：只读展示
-        m_form->addRow(name, new QLabel(QString("<%1>").arg(typeName), m_content));
-    }
+    FieldHost host;
+    host.obj = obj;
+    host.sceneOwner = obj;
+    host.notifyChanged = [obj](const std::string &n) { obj->onFieldChanged(n); };
+    host.onEditBegin = [this] { emit fieldEdited(); };
+    host.onEditCommit = [this] { emit fieldCommitted(); };
+    addFieldRow(proxy, host, m_form, m_readbacks);
 }
 
 void Inspector::showAddComponentMenu()
@@ -1424,7 +967,7 @@ void Inspector::addComponentToObject(const Shit::TypeInfo *type)
 void Inspector::removeComponentFromObject(Shit::Component *component)
 {
     if (!component || !m_object) return;
-    const Shit::TypeInfo *ti = Shit::TypeRegistry::Get(std::type_index(typeid(*component)));
+    const Shit::TypeInfo *ti = component->getTypeInfo();
     if (!ti) return;   // 无反射元数据（不可达：组件头只对反射类型渲染）
 
     // 基础设施拒删（与场景树"scene_camera 拒删"同语义）：
@@ -1441,7 +984,7 @@ void Inspector::removeComponentFromObject(Shit::Component *component)
     }
 
     emit fieldEdited();   // undo begin + dirty（须在修改前）
-    m_object->removeComponent(std::type_index(typeid(*component)));
+    m_object->removeComponentById(ti->typeId);
     setGameObject(m_object);   // 重建表单；引用该组件的字段随即显示 None（uuid 索引已清）
     emit componentRemoved();   // undo commit（标签"移除组件"）
 }

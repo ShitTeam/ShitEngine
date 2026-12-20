@@ -5,11 +5,11 @@
 
 namespace Shit {
 inline bool Register_AudioSource() {
-    Shit::ReflectType("AudioSource", sizeof(AudioSource))
+    Shit::ReflectType("AudioSource", sizeof(AudioSource), "Shit::AudioSource")
         .Base("Behavior")
         .Field("m_audioPath",
             &Shit::AudioSource::m_audioPath, "std::string")
-        .Meta(Shit::FieldMeta{.displayName = "Audio Path", .tooltip = "音频资源路径（相对资源目录，如 resource/bgm.mp3）"})
+        .Meta(Shit::FieldMeta{.displayName = "Audio Path", .tooltip = "音频资源路径（相对资源目录，如 resource/bgm.mp3）", .assetType = AssetType::Audio})
         .Field("m_loop",
             &Shit::AudioSource::m_loop, "bool")
         .Meta(Shit::FieldMeta{.displayName = "Loop", .tooltip = "循环播放"})

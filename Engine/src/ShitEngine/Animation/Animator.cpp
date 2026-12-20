@@ -17,97 +17,13 @@
 namespace Shit {
 
     // ═══════════════════════════════════════════════════════════
-    // JSON 序列化辅助
+    // 运行时状态加载辅助
     // ═══════════════════════════════════════════════════════════
 
-    static nlohmann::json parameterToJson(const AnimatorParameter& p) {
-        nlohmann::json j;
-        j["name"] = p.name;
-        j["type"] = static_cast<int>(p.type);
-        j["floatValue"] = p.floatValue;
-        j["boolValue"] = p.boolValue;
-        return j;
-    }
-    static bool parameterFromJson(const nlohmann::json& j, AnimatorParameter& p) {
-        if (!j.is_object()) return false;
-        try {
-            if (j.contains("name") && j["name"].is_string()) p.name = j["name"].get<std::string>();
-            if (j.contains("type") && j["type"].is_number_integer()) p.type = static_cast<AnimatorParamType>(j["type"].get<int>());
-            if (j.contains("floatValue") && j["floatValue"].is_number()) p.floatValue = j["floatValue"].get<float>();
-            if (j.contains("boolValue") && j["boolValue"].is_boolean()) p.boolValue = j["boolValue"].get<bool>();
-            return true;
-        } catch (...) { return false; }
-    }
-
-    static nlohmann::json conditionToJson(const AnimatorTransitionCondition& c) {
-        nlohmann::json j;
-        j["parameter"] = c.parameter;
-        j["type"] = static_cast<int>(c.type);
-        j["threshold"] = c.threshold;
-        j["boolValue"] = c.boolValue;
-        return j;
-    }
-    static bool conditionFromJson(const nlohmann::json& j, AnimatorTransitionCondition& c) {
-        if (!j.is_object()) return false;
-        try {
-            if (j.contains("parameter") && j["parameter"].is_string()) c.parameter = j["parameter"].get<std::string>();
-            if (j.contains("type") && j["type"].is_number_integer()) c.type = static_cast<AnimatorConditionType>(j["type"].get<int>());
-            if (j.contains("threshold") && j["threshold"].is_number()) c.threshold = j["threshold"].get<float>();
-            if (j.contains("boolValue") && j["boolValue"].is_boolean()) c.boolValue = j["boolValue"].get<bool>();
-            return true;
-        } catch (...) { return false; }
-    }
-
-    static nlohmann::json stateToJson(const AnimatorState& s) {
-        nlohmann::json j;
-        j["name"] = s.name;
-        j["isEntry"] = s.isEntry;
-        j["graphX"] = s.graphX;
-        j["graphY"] = s.graphY;
-        j["assetPath"] = s.assetPath;
-        return j;
-    }
-    static bool stateFromJson(const nlohmann::json& j, AnimatorState& s) {
-        if (!j.is_object()) return false;
-        try {
-            if (j.contains("name") && j["name"].is_string()) s.name = j["name"].get<std::string>();
-            if (j.contains("isEntry") && j["isEntry"].is_boolean()) s.isEntry = j["isEntry"].get<bool>();
-            if (j.contains("graphX") && j["graphX"].is_number()) s.graphX = j["graphX"].get<float>();
-            if (j.contains("graphY") && j["graphY"].is_number()) s.graphY = j["graphY"].get<float>();
-            if (j.contains("assetPath") && j["assetPath"].is_string()) s.assetPath = j["assetPath"].get<std::string>();
-            // 向后兼容：旧场景有内嵌 clip 但无 assetPath → 从 JSON 读 clip
-            if (s.assetPath.empty() && j.contains("clip") && j["clip"].is_object())
-                s.clip.fromJson(j["clip"]);
-            return true;
-        } catch (...) { return false; }
-    }
-
-    static nlohmann::json transitionToJson(const AnimatorTransition& t) {
-        nlohmann::json j;
-        j["fromState"] = t.fromState;
-        j["toState"] = t.toState;
-        j["exitTime"] = t.exitTime;
-        nlohmann::json conds = nlohmann::json::array();
-        for (const auto& c : t.conditions) conds.push_back(conditionToJson(c));
-        j["conditions"] = conds;
-        return j;
-    }
-    static bool transitionFromJson(const nlohmann::json& j, AnimatorTransition& t) {
-        if (!j.is_object()) return false;
-        try {
-            if (j.contains("fromState") && j["fromState"].is_number_integer()) t.fromState = j["fromState"].get<int>();
-            if (j.contains("toState") && j["toState"].is_number_integer()) t.toState = j["toState"].get<int>();
-            if (j.contains("exitTime") && j["exitTime"].is_number()) t.exitTime = j["exitTime"].get<float>();
-            if (j.contains("conditions") && j["conditions"].is_array()) {
-                t.conditions.clear();
-                for (const auto& cj : j["conditions"]) {
-                    AnimatorTransitionCondition c;
-                    if (conditionFromJson(cj, c)) t.conditions.push_back(std::move(c));
-                }
-            }
-            return true;
-        } catch (...) { return false; }
-    }
+    // Phase 1.6：原先此处有 stateToJson/stateFromJson/parameterToJson/
+    // parameterFromJson/transitionToJson/transitionFromJson 六份手写 JSON 映射，
+    // 服务于 m_animatorData 字符串载体。载体退役后这些全部删除——
+    // 容器字段的编解码由 FieldCodec 按反射元数据统一完成。
 
     /// 从 .anim 文件读取 AnimationClip（运行时/编辑器共用）
     static bool loadClipFromFile(const std::string& path, AnimationClip& out) {
@@ -171,43 +87,9 @@ namespace Shit {
     }
 
     void Animator::onAfterDeserialize() {
-        parseData();
-        m_currentStateDisplay = m_currentState >= 0 && m_currentState < static_cast<int>(m_states.size())
-                                  ? m_states[static_cast<size_t>(m_currentState)].name : "";
-        m_playingDisplay = m_isPlaying;
-    }
-
-    void Animator::onFieldChanged(const std::string& fieldName) {
-        if (fieldName == "m_animatorData")
-            parseData();
-    }
-
-    void Animator::parseData() {
-        m_states.clear();
-        m_params.clear();
-        m_transitions.clear();
-        if (m_animatorData.empty()) return;
-        try {
-            nlohmann::json root = nlohmann::json::parse(m_animatorData);
-            if (root.contains("states") && root["states"].is_array())
-                for (const auto& sj : root["states"]) {
-                    AnimatorState s;
-                    if (stateFromJson(sj, s)) m_states.push_back(std::move(s));
-                }
-            if (root.contains("params") && root["params"].is_array())
-                for (const auto& pj : root["params"]) {
-                    AnimatorParameter p;
-                    if (parameterFromJson(pj, p)) m_params.push_back(std::move(p));
-                }
-            if (root.contains("transitions") && root["transitions"].is_array())
-                for (const auto& tj : root["transitions"]) {
-                    AnimatorTransition t;
-                    if (transitionFromJson(tj, t)) m_transitions.push_back(std::move(t));
-                }
-        } catch (const std::exception& e) {
-            ST_CORE_WARN("Animator: 解析 m_animatorData 失败: {}", e.what());
-        }
-        // 从 .anim 文件加载剪辑（assetPath 是序列化字段，clip 是运行时缓存）
+        // Phase 1.6：反射已把 .scene 里的 JSON 数组直接写进 m_states/m_params/
+        // m_transitions（容器字段），无需再解析字符串载体。
+        // 唯一还需要做的是按 assetPath 加载 .anim 资产（那是运行时缓存，不是序列化数据）。
         for (auto& s : m_states) {
             if (!s.assetPath.empty()) {
                 AnimationClip clip;
@@ -217,27 +99,28 @@ namespace Shit {
                     ST_CORE_WARN("[Animator] 状态 '{}' 的 .anim 资产加载失败: {}", s.name, s.assetPath);
             }
         }
-        // 保持默认播放状态（运行时在 onStart 进入）
-        m_currentState = -1;
+        notifyDataChanged();   // 刷新代数 + 只读展示字段
+    }
+
+    void Animator::onFieldChanged(const std::string& fieldName) {
+        // 任一容器被整体替换（编辑器/脚本）→ 刷新代数，编辑器据此重建状态机图。
+        // 不再有"解析 JSON 载体"这一步——容器本身就是真值。
+        if (fieldName == "m_states" || fieldName == "m_params" || fieldName == "m_transitions") {
+            notifyDataChanged();
+        }
     }
 
     void Animator::notifyDataChanged() {
         ++m_dataGeneration;
-        syncData();
+        m_currentStateDisplay = m_currentState >= 0 && m_currentState < static_cast<int>(m_states.size())
+                                  ? m_states[static_cast<size_t>(m_currentState)].name : "";
+        m_playingDisplay = m_isPlaying;
     }
 
     void Animator::syncData() {
-        nlohmann::json root;
-        nlohmann::json states = nlohmann::json::array();
-        for (const auto& s : m_states) states.push_back(stateToJson(s));
-        nlohmann::json params = nlohmann::json::array();
-        for (const auto& p : m_params) params.push_back(parameterToJson(p));
-        nlohmann::json trans = nlohmann::json::array();
-        for (const auto& t : m_transitions) trans.push_back(transitionToJson(t));
-        root["states"] = states;
-        root["params"] = params;
-        root["transitions"] = trans;
-        m_animatorData = root.dump();
+        // Phase 1.6：三张表本身就是反射字段，不再有"序列化到 JSON 字符串"这一步。
+        // 保留本入口是因为编辑器已按这个名字调用（语义变为"标记数据已变更"）。
+        notifyDataChanged();
     }
 
     // ═══════════════════════════════════════════════════════════

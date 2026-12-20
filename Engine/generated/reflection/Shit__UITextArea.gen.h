@@ -5,7 +5,7 @@
 
 namespace Shit {
 inline bool Register_UITextArea() {
-    Shit::ReflectType("UITextArea", sizeof(UITextArea))
+    Shit::ReflectType("UITextArea", sizeof(UITextArea), "Shit::UITextArea")
         .Base("UITextInput")
         .Factory<UITextArea>()
         .Register<UITextArea>();
