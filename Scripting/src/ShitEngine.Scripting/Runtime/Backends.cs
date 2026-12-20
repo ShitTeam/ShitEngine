@@ -140,7 +140,7 @@ namespace ShitEngine.Runtime
         /// <summary>按名查找对象；找不到返回 <c>0</c>。</summary>
         ulong FindGameObject(string name);
 
-        /// <summary>创建对象（延迟添加：帧末生效）；失败返回 <c>0</c>。</summary>
+        /// <summary>创建对象（创建即属于场景）；失败返回 <c>0</c>。</summary>
         ulong CreateGameObject(string name);
     }
 

@@ -23,12 +23,11 @@ namespace Shit {
 			Scene* scene = CurrentScene();
 			if (!scene) return nullptr;
 
-			// 线性扫描，覆盖**正式容器 + 延迟添加队列**（`collectGameObjects`）。
-			// 为什么必须覆盖 pending：运行态 `createGameObject` 把对象放进
-			// pending、返回的却已经是可以用的指针；若句柄解析只认正式容器，
-			// 那么"刚创建的对象"在整整一帧里都会被判为已销毁——脚本里
-			// `Scene.CreateGameObject(...)` 之后立刻 `SetPosition` 会静默失效，
-			// 而且没有任何报错。
+			// 线性扫描当前全部对象（`collectGameObjects` 快照）。
+			// 创建即入容器（运行态与编辑态一致），所以"刚创建的对象"当帧就能
+			// 解析到——脚本里 `Scene.CreateGameObject(...)` 之后立刻 `SetPosition`
+			// 不会失效。快照而不是直接遍历容器，是为了调用方在持有句柄期间
+			// 可能触发容器增删时仍然安全。
 			//
 			// 为什么不用 `unordered_map<uuid, GameObject*>`：那张表必须在对象
 			// 销毁的**每一处**被同步擦除（本项目有 5 条销毁路径），漏一处就是

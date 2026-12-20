@@ -61,9 +61,7 @@ void deserializeSystemFields(System* system, const json& fields) {
 void ensureDefaultCamera(Scene* scene) {
 	if (!scene) return;
 
-	// hasEnabledCamera 覆盖正式容器 + 运行态延迟添加的 pending 对象：
-	// 运行中切场景时 .scene 里的相机全部在 pending 队列，只扫 m_gameObjects
-	// 会误判"没有相机"而再注入一个，导致双相机把画面渲染两遍
+	// 创建即入容器，hasEnabledCamera 扫到的就是场景全部对象
 	if (scene->hasEnabledCamera()) return;
 
 	// 兼容：编辑器双 pass 渲染轮流改相机 enabled，旧版本可能把 game_camera

@@ -50,9 +50,9 @@ namespace ShitEngine
         /// <summary>创建对象并返回句柄。</summary>
         /// <param name="name">对象名。</param>
         /// <remarks>
-        /// 走引擎的<b>延迟添加</b>通道（<c>Scene::createGameObject</c> → 帧末生效），
-        /// 因此新对象在本帧的 <see cref="GameObjects"/> 里可能还看不到。
-        /// 与 C++ 侧行为一致。
+        /// 创建即属于场景：立即进入容器并触发组件挂载回调，同帧的
+        /// <see cref="GameObjects"/> 与 <see cref="Find"/> 都能看到它；只有销毁是
+        /// 延迟到帧末的。与 C++ 侧行为一致。
         /// </remarks>
         public static GameObject CreateGameObject(string name) =>
             new GameObject(ScriptHost.World.CreateGameObject(name ?? ""));

@@ -192,8 +192,8 @@ namespace Shit {
 			std::vector<GameObject*> objects = scene->collectGameObjects();
 
 			// 按句柄升序 = 创建顺序。为什么排序：
-			//   1. `collectGameObjects` 把 pending 放在正式容器之后，而 pending
-			//      内部顺序是 push 顺序——两者拼起来不一定是全局创建顺序；
+			//   1. 容器顺序虽然是创建顺序，但 `collectGameObjects` 是快照、不承诺
+			//      与句柄顺序一致——句柄才是单调分配、永不复用的创建序；
 			//   2. 句柄是单调分配的，排序后顺序**稳定且可预测**，调用方可以
 			//      据此做"上一帧的第 i 个 vs 这一帧的第 i 个"这类增量比较。
 			// 代价是一次 n log n 排序，n 是对象数（千级），可接受。
@@ -219,8 +219,8 @@ namespace Shit {
 		ShitGameObject SceneCreateGameObject(const char* name) {
 			Scene* scene = CurrentScene();
 			if (!scene) return SHIT_INVALID_HANDLE;
-			// 运行态走延迟添加（帧末入正式容器），返回值立刻可用——
-			// `ResolveGameObject` 覆盖 pending，所以调用方拿到句柄就能读写。
+			// 创建即属于场景（立即入容器并触发 onAttach），返回值立刻可用——
+			// 句柄解析按容器现查，调用方拿到句柄当帧就能读写、挂父级。
 			return HandleOf(scene->createGameObject(SafeString(name)));
 		}
 

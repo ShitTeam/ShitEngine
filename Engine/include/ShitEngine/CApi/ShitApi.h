@@ -335,7 +335,7 @@ typedef struct ShitApiTable {
     /** 按名查找对象；找不到返回 0。同名多个时返回**创建最早**的那个。 */
     ShitGameObject (SHIT_CALL *Scene_FindGameObject)(const char* name);
 
-    /** 创建对象；失败返回 0。运行态走延迟添加（帧末才进正式容器）。 */
+    /** 创建对象；失败返回 0。创建即属于场景（立即入容器并触发组件 onAttach），运行态与编辑态一致。 */
     ShitGameObject (SHIT_CALL *Scene_CreateGameObject)(const char* name);
 
     /** 从 `.scene` 文件加载并替换当前场景。成功返回非 0。 */

@@ -58,30 +58,25 @@ namespace Shit {
 		/// @brief 是否已注册任何 System（SceneManager 用于自动初始化，防止漏调 init() 导致空场景）
 		bool hasSystems() const { return !m_systems.empty(); }
 
-		/// @brief 场景中是否存在已启用的相机（含延迟添加的 pending 对象）。
-		/// 运行态加载场景时对象先进 m_pendingAdditions、m_gameObjects 为空，
-		/// 只扫正式容器会误判"没有相机"而重复注入兜底相机。
+		/// @brief 场景中是否存在已启用的相机。
 		bool hasEnabledCamera();
 
-		/// @brief 遍历全部对象（正式 + pending），返回第一个名为 name 的对象。
-		/// 与 hasEnabledCamera 同理，覆盖 pending 防止运行态漏判。
+		/// @brief 遍历全部对象，返回第一个名为 name 的对象。
 		GameObject* findGameObjectByName(const std::string& name);
 
-		/// @brief 收集全部对象指针（正式容器 + 延迟添加队列），**快照**
+		/// @brief 收集全部对象指针，**快照**
 		///
-		/// 为什么需要它：运行态新建的对象先进 `m_pendingAdditions`（帧末才并入
-		/// 正式容器），但它们**已经是可以合法使用的对象**——`createGameObject`
-		/// 返回的就是那个指针。只扫 `getGameObjects()` 会让"刚创建的对象"
-		/// 在整整一帧里查不到，于是跨语言句柄解析（`CApi`）会把它误判成
-		/// 已销毁。C++ 侧同样存在这个落差（`findGameObjectByName` 与
-		/// `hasEnabledCamera` 都是特意覆盖 pending 的），这里把它统一收口。
+		/// 创建即入容器（运行态与编辑态一致，见 createGameObject），因此快照
+		/// 与 `getGameObjects()` 的对象集合相同；区别只在于**遍历期间增删对象
+		/// 不会使快照失效**（容器本身会重分配）。句柄解析（`CApi`）等
+		/// "边遍历边操作"的调用方应使用它，而不是直接 range-for `getGameObjects()`。
 		///
 		/// 返回的是裸指针快照：调用方可以边遍历边销毁（指针只会变成失效，
 		/// 不会变成悬垂——销毁是延迟的，实际释放发生在帧末/`removeGameObject`
 		/// 的搬移阶段），但**不要在遍历中解引用已销毁对象的成员**。
 		std::vector<GameObject*> collectGameObjects() const;
 
-		void addGameObject(std::unique_ptr<GameObject>&& gameObject);  ///< 延迟添加 GameObject（帧末生效）
+		void addGameObject(std::unique_ptr<GameObject>&& gameObject);  ///< 添加 GameObject（立即属于场景并触发 onAttach）
 		GameObject* createGameObject(const std::string& name);          ///< 创建并添加 GameObject
 		GameObject* instantiate(const Prefab& prefab, const std::string& name = ""); ///< 从预制体实例化
 		void removeGameObject(GameObject* gameObject);                  ///< 按指针标记销毁
@@ -186,6 +181,7 @@ template <typename T>
 		uint64_t getGeneration() const { return m_generation; }
 
 		/// @brief 对象是否仍在当前场景容器中（地址比较，供编辑器校验旧选中指针）
+		/// 创建即入容器，所以运行态新建的对象**当帧**就返回 true。
 		bool containsGameObject(const GameObject* gameObject) const;
 
 		/// @brief 按持久 UUID 查找组件（ComponentRef<T> 懒解析 / 编辑器拖拽引用共用）
@@ -193,7 +189,6 @@ template <typename T>
 		Component* componentByUuid(uint64_t uuid) const { return m_uuidMap.count(uuid) ? m_uuidMap.at(uuid) : nullptr; }
 
 	private:
-		void processPendingAdditions(); // 处理延迟添加
 		void processPendingRemoveSystems();
 		void bumpGeneration() { ++m_generation; } ///< 结构变更标记（GameObject 经 friend 调用）
 
@@ -205,7 +200,6 @@ template <typename T>
 
 		std::string m_name; // 场景名称
 		std::vector<std::unique_ptr<GameObject>> m_gameObjects; // 游戏物体
-		std::vector<std::unique_ptr<GameObject>> m_pendingAdditions; // 延迟添加
 		uint64_t m_generation = 0; ///< 结构代数（编辑器同步用）
 		std::unordered_map<uint64_t, Component*> m_uuidMap; ///< 组件持久 ID → 组件（引用字段寻址）
 

@@ -29,7 +29,6 @@ namespace Shit {
 			return cam && cam->isEnabled();
 		};
 		for (const auto& go : m_gameObjects)       if (check(go.get())) return true;
-		for (const auto& go : m_pendingAdditions)  if (check(go.get())) return true;
 		return false;
 	}
 
@@ -37,27 +36,15 @@ namespace Shit {
 		for (const auto& go : m_gameObjects) {
 			if (go && go->getName() == name) return go.get();
 		}
-		// 运行态新建对象先进 pending 队列（帧末入列），须一并查找
-		for (const auto& go : m_pendingAdditions) {
-			if (go && go->getName() == name) return go.get();
-		}
 		return nullptr;
 	}
 
 	std::vector<GameObject*> Scene::collectGameObjects() const {
-		// 正式容器在前、延迟队列在后：句柄是单调分配的，这个顺序让结果
-		// 天然接近"创建顺序"，而 pending 里的对象一定比正式容器里的新。
-		//
-		// 刻意**不按** getUuid() 排序：那需要一次额外排序，而这里的顺序
-		// 只在"同一次创建的时间窗内"可能有偏差（pending 中后创建的对象
-		// 可能排在更早的 pending 对象之后——这恰好就是创建顺序）。
-		// 需要严格顺序的调用方（CApi 的 Scene_GetGameObjects）自己排。
+		// 容器顺序就是创建顺序（创建即入容器）。刻意**不按** getUuid() 排序：
+		// 那需要一次额外排序；需要严格顺序的调用方（CApi 的 Scene_GetGameObjects）自己排。
 		std::vector<GameObject*> result;
-		result.reserve(m_gameObjects.size() + m_pendingAdditions.size());
+		result.reserve(m_gameObjects.size());
 		for (const auto& go : m_gameObjects) {
-			if (go) result.push_back(go.get());
-		}
-		for (const auto& go : m_pendingAdditions) {
 			if (go) result.push_back(go.get());
 		}
 		return result;
@@ -125,7 +112,6 @@ namespace Shit {
 			bumpGeneration();
 		}
 
-		processPendingAdditions();
 		processPendingRemoveSystems();
 	}
 
@@ -134,11 +120,7 @@ namespace Shit {
 		// onDetach/onDestroy 回调内增删对象（非运行态是立即增删）不会使迭代中的
 		// 容器失效/重分配（见 AGENTS.md 约定：不要在迭代期间删除元素）。
 		std::vector<std::unique_ptr<GameObject>> all;
-		all.reserve(m_pendingAdditions.size() + m_gameObjects.size());
-		for (auto& go : m_pendingAdditions) {
-			if (go) all.push_back(std::move(go));
-		}
-		m_pendingAdditions.clear();
+		all.reserve(m_gameObjects.size());
 		for (auto& go : m_gameObjects) {
 			if (go) all.push_back(std::move(go));
 		}
@@ -152,13 +134,9 @@ namespace Shit {
 		// 下标 + 实时 size 遍历：非运行态回调可能向容器 push_back 新对象，
 		// range-for 迭代器会因 vector 重分配失效（UB）。下标循环天然覆盖新增项
 		// （clean 不改变容器，新对象也会被清洁，符合"全灭"语义）。
-		for (size_t i = 0; i < m_pendingAdditions.size(); ++i) {
-			if (m_pendingAdditions[i]) m_pendingAdditions[i]->clean();
-		}
 		for (size_t i = 0; i < m_gameObjects.size(); ++i) {
 			if (m_gameObjects[i]) m_gameObjects[i]->clean();
 		}
-		m_pendingAdditions.clear();
 		m_gameObjects.clear();
 		bumpGeneration();
 
@@ -178,39 +156,38 @@ namespace Shit {
 		ST_CORE_TRACE("场景 {} 已清除", m_name);
 	}
 
-void Scene::addGameObject(std::unique_ptr<GameObject>&& gameObject)
-		{
-			if (gameObject) {
-				if (Game::IsRunning()) { // 如果游戏正在运行，则使用延时添加
-					m_pendingAdditions.push_back(std::move(gameObject));
-				}
-				else { // 否则，直接添加
-					// 先入容器再 setScene：setScene 触发 onAttach 时对象已在 m_gameObjects 中，
-					// containsGameObject/getGameObjects 等查询能正确找到它
-					m_gameObjects.push_back(std::move(gameObject));
-					m_gameObjects.back()->setScene(this);
-					bumpGeneration();
-				}
-			}
-		else {
+	void Scene::addGameObject(std::unique_ptr<GameObject>&& gameObject)
+	{
+		if (!gameObject) {
 			ST_CORE_WARN("试图向场景 {} 中添加空游戏对象！", m_name);
+			return;
 		}
+		// **创建/添加即属于场景**——运行态与编辑态走同一条路径，只有**销毁**区分
+		// 运行态（延迟到帧末）与编辑态（立即）。
+		//
+		// 旧实现在运行态把新对象先塞进 m_pendingAdditions，直到帧末才 setScene：
+		// 那一整帧里 getScene() 返回 nullptr、setParent 到已有父对象被跨场景检查
+		// 拒绝（新对象 m_scene 为空，父对象是 scene）、addComponent 不触发 onAttach、
+		// getGameObjects() 查不到它。多个查询不得不各自“覆盖 pending”打补丁——
+		// 不变量（对象属于场景 ⇔ 在容器里且 m_scene 非空）被拆成了半在场状态。
+		//
+		// 先入容器再 setScene：onAttach 回调里 containsGameObject / getGameObjects /
+		// getScene 等查询必须已经能看到自己。先存裸指针——onAttach 回调内可能再
+		// 创建对象（vector 重分配），此后不能再通过 gameObject / back() 摸容器。
+		GameObject* raw = gameObject.get();
+		m_gameObjects.push_back(std::move(gameObject));
+		raw->setScene(this);
+		bumpGeneration();
 	}
 
 	GameObject* Scene::createGameObject(const std::string& name) {
 		auto go = std::unique_ptr<GameObject>(new GameObject(name));
 		GameObject* ptr = go.get();
-		if (Game::IsRunning()) {
-			// 运行态：与 addGameObject 一致，先入待添加列表；setScene/onAttach 在
-			// processPendingAdditions 正式入容器时执行，保证回调期间对象已在场景中。
-			m_pendingAdditions.push_back(std::move(go));
-		} else {
-			// 非运行态：先入容器再 setScene（同 addGameObject 修复，
-			// onAttach 触发时对象已在 m_gameObjects，containsGameObject 等查询正确）
-			m_gameObjects.push_back(std::move(go));
-			m_gameObjects.back()->setScene(this);
-			bumpGeneration();
-		}
+		// 与 addGameObject 相同，运行态也立即入容器并 setScene（见上方说明）。
+		// 先存裸指针：setScene 的 onAttach 回调里可能再次创建对象导致 vector 重分配。
+		m_gameObjects.push_back(std::move(go));
+		ptr->setScene(this);
+		bumpGeneration();
 		return ptr;
 	}
 
@@ -280,18 +257,6 @@ void Scene::indexComponentUuid(Component* component) {
 			return;
 		}
 		if (Game::IsRunning()) { // 如果正在运行，则使用更安全的移除
-			// 同时检查待添加列表（可能该对象尚未被正式加入场景）
-			auto it = std::find_if(m_pendingAdditions.begin(), m_pendingAdditions.end(),
-				[&gameObject](const std::unique_ptr<GameObject>& go) {
-					return go.get() == gameObject;
-				});
-			if (it != m_pendingAdditions.end()) {
-				// 先摘除再 clean：回调内重入删除其它待添加对象时不使迭代器失效
-				auto go = std::move(*it);
-				m_pendingAdditions.erase(it);
-				go->clean();
-				return;
-			}
 			// 已随父级级联标记：等 update 统一清理即可。此分支对象仍在容器中存活，可安全解引用
 			if (gameObject->isNeedDestroy()) return;
 			gameObject->destroy(); // destroy() 会级联标记所有子物体
@@ -330,16 +295,6 @@ void Scene::indexComponentUuid(Component* component) {
 	void Scene::removeGameObjectByName(const std::string& name)
 	{
 		if (Game::IsRunning()) {
-			// 同时检查待添加列表
-			for (auto it = m_pendingAdditions.begin(); it != m_pendingAdditions.end(); ) {
-				if ((*it)->getName() == name) {
-					auto go = std::move(*it);
-					it = m_pendingAdditions.erase(it);
-					go->clean();
-				} else {
-					++it;
-				}
-			}
 			for (auto& go : m_gameObjects) {
 				if (go->getName() == name) {
 					go->destroy(); // destroy() 会级联标记所有子物体
@@ -375,33 +330,6 @@ void Scene::indexComponentUuid(Component* component) {
 				ST_CORE_WARN("没有在场景 {} 中找到名称为 {} 的游戏对象！", m_name, name);
 			}
 		}
-	}
-
-	void Scene::processPendingAdditions()
-	{
-		if (m_pendingAdditions.empty()) return;
-
-		// 先整体搬出再处理：onAttach 回调内若再 addGameObject（进新的
-		// m_pendingAdditions）不会使迭代中的容器重分配/失效；新条目留到下帧。
-		std::vector<std::unique_ptr<GameObject>> pending;
-		pending.swap(m_pendingAdditions);
-
-bool added = false;
-			for (auto& go : pending) {
-				if(go) {
-					if (go->isNeedDestroy()) {
-						go->clean();
-						continue;
-					}
-					// 先入容器再 setScene：setScene 触发 onAttach 时对象已在 m_gameObjects 中，
-					// containsGameObject/getGameObjects 等查询能正确找到它
-					m_gameObjects.push_back(std::move(go));
-					added = true;
-					m_gameObjects.back()->setScene(this);
-				}
-				else ST_CORE_WARN("试图向场景 {} 中添加空游戏对象！", m_name);
-			}
-		if (added) bumpGeneration();
 	}
 
 	bool Scene::containsGameObject(const GameObject* gameObject) const
