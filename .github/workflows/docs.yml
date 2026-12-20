@@ -6,6 +6,15 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# 文档部署是「checkout 文档站 → 生成 → git push」的读改写流程：两个 main push
+# 挨得近（例如快速连续合并几个 PR）时，后一个运行会在前一个推送之前检出旧快照，
+# 于是 `git push` 被拒（fetch first / non-fast-forward），部署红掉但文档其实已由
+# 前一个运行推上去了。串行化同一时刻只跑一个部署，排队期间新来的运行自然拿到最新
+# 的文档站 head；不取消进行中的运行（取消会让那次部署半途而废）。
+concurrency:
+  group: deploy-api-docs
+  cancel-in-progress: false
+
 jobs:
   docs:
     runs-on: ubuntu-latest
