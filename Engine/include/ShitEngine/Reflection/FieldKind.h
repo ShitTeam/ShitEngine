@@ -186,31 +186,32 @@ namespace Shit {
 		std::vector<StructField> members;
 
 		// ── 构造辅助 ─────────────────────────────────
-		static FieldValue MakeBool(bool v)          { FieldValue r; r.kind = FieldKind::Bool;  r.b = v; return r; }
-		static FieldValue MakeInt32(std::int32_t v) { FieldValue r; r.kind = FieldKind::Int32; r.i = v; return r; }
-		static FieldValue MakeInt64(std::int64_t v) { FieldValue r; r.kind = FieldKind::Int64; r.i = v; return r; }
-		static FieldValue MakeUInt32(std::uint32_t v) { FieldValue r; r.kind = FieldKind::UInt32; r.i = static_cast<std::int64_t>(v); return r; }
-		static FieldValue MakeUInt64(std::uint64_t v) { FieldValue r; r.kind = FieldKind::UInt64; r.i = static_cast<std::int64_t>(v); return r; }
-		static FieldValue MakeFloat(float v)        { FieldValue r; r.kind = FieldKind::Float;  r.d = static_cast<double>(v); return r; }
-		static FieldValue MakeDouble(double v)      { FieldValue r; r.kind = FieldKind::Double; r.d = v; return r; }
-		static FieldValue MakeString(std::string v) { FieldValue r; r.kind = FieldKind::String; r.str = std::move(v); return r; }
-		static FieldValue MakeVector2(Vector2 v)    { FieldValue r; r.kind = FieldKind::Vector2; r.vec2 = v; return r; }
-		static FieldValue MakeColor(Color v)        { FieldValue r; r.kind = FieldKind::Color; r.color = v; return r; }
-		static FieldValue MakeRect(Rect v)          { FieldValue r; r.kind = FieldKind::Rect;  r.rect = v; return r; }
-		static FieldValue MakeEnum(std::int64_t v)  { FieldValue r; r.kind = FieldKind::Enum;  r.i = v; return r; }
-		static FieldValue MakeComponentRef(std::uint64_t uuid) {
-			FieldValue r; r.kind = FieldKind::ComponentRef; r.i = static_cast<std::int64_t>(uuid); return r;
-		}
-		static FieldValue MakeContainer(std::vector<FieldValue> items) {
-			FieldValue r; r.kind = FieldKind::Container; r.elements = std::move(items); return r;
-		}
-		/// @brief 构造一个 `Struct` 值
-		/// 定义在 `StructField` 之后（见文件末尾附近）——此处它还不完整。
-		/// **不能**把函数体写在这里：`r.members = std::move(fields)` 是对
-		/// `std::vector<StructField>` 的移动赋值，libc++ 会在其 `__move_assign`
-		/// 里实例化 `size()`（需要 `difference_type`，即需要完整元素类型），
-		/// 于是报 `arithmetic on a pointer to an incomplete type`。
-		/// libstdc++（MinGW/Linux）与 MSVC 恰好不走那条分支，所以只有 macOS 红。
+		// **全部只在类内声明，定义在 `StructField` 之后（见文件末尾附近）。**
+		//
+		// 这不是风格问题，是标准要求：`FieldValue r;` 会实例化 `FieldValue`
+		// 的隐式析构（异常清理时需要），而析构要销毁 `std::vector<StructField>`
+		// 成员——libc++ 在 `__base_destruct_at_end` 里对不完整元素类型做指针
+		// 算术/`sizeof`，直接报错：
+		//   arithmetic on a pointer to an incomplete type 'Shit::StructField'
+		//   invalid application of 'sizeof' to an incomplete type 'Shit::StructField'
+		// C++17 允许 `vector<T>` 持有不完整 `T`，但前提是**引用任何成员之前
+		// T 已完整**；把函数体写在类内的那一刻 `StructField` 还没定义。
+		// libstdc++（MinGW/Linux）与 MSVC 恰好不实例化那条路径，所以只有 macOS 红。
+		static FieldValue MakeBool(bool v);
+		static FieldValue MakeInt32(std::int32_t v);
+		static FieldValue MakeInt64(std::int64_t v);
+		static FieldValue MakeUInt32(std::uint32_t v);
+		static FieldValue MakeUInt64(std::uint64_t v);
+		static FieldValue MakeFloat(float v);
+		static FieldValue MakeDouble(double v);
+		static FieldValue MakeString(std::string v);
+		static FieldValue MakeVector2(Vector2 v);
+		static FieldValue MakeColor(Color v);
+		static FieldValue MakeRect(Rect v);
+		static FieldValue MakeEnum(std::int64_t v);
+		static FieldValue MakeComponentRef(std::uint64_t uuid);
+		static FieldValue MakeContainer(std::vector<FieldValue> items);
+		/// @brief 构造一个 `Struct` 值（定义在 `StructField` 之后，见文件末尾附近）
 		static FieldValue MakeStruct(std::vector<StructField> fields);
 		/// @brief 取名为 `name` 的结构体成员（找不到返回 nullptr）
 		/// 定义在 `StructField` 之后（见文件末尾附近）——此处它还不完整。
@@ -269,6 +270,28 @@ namespace Shit {
 	/// @brief `FieldValue::MakeStruct` 的定义（此处 `StructField` 已完整）
 	inline FieldValue FieldValue::MakeStruct(std::vector<StructField> fields) {
 		FieldValue r; r.kind = FieldKind::Struct; r.members = std::move(fields); return r;
+	}
+
+	// ── 其余构造辅助的定义：同样必须在 `StructField` 完整之后 ──────────────
+	// 上面已说明原因：函数体一旦在此处之前出现，libc++ 会在 `FieldValue r;`
+	// 处实例化析构链并报不完整类型错误。
+	inline FieldValue FieldValue::MakeBool(bool v)          { FieldValue r; r.kind = FieldKind::Bool;  r.b = v; return r; }
+	inline FieldValue FieldValue::MakeInt32(std::int32_t v) { FieldValue r; r.kind = FieldKind::Int32; r.i = v; return r; }
+	inline FieldValue FieldValue::MakeInt64(std::int64_t v) { FieldValue r; r.kind = FieldKind::Int64; r.i = v; return r; }
+	inline FieldValue FieldValue::MakeUInt32(std::uint32_t v) { FieldValue r; r.kind = FieldKind::UInt32; r.i = static_cast<std::int64_t>(v); return r; }
+	inline FieldValue FieldValue::MakeUInt64(std::uint64_t v) { FieldValue r; r.kind = FieldKind::UInt64; r.i = static_cast<std::int64_t>(v); return r; }
+	inline FieldValue FieldValue::MakeFloat(float v)        { FieldValue r; r.kind = FieldKind::Float;  r.d = static_cast<double>(v); return r; }
+	inline FieldValue FieldValue::MakeDouble(double v)      { FieldValue r; r.kind = FieldKind::Double; r.d = v; return r; }
+	inline FieldValue FieldValue::MakeString(std::string v) { FieldValue r; r.kind = FieldKind::String; r.str = std::move(v); return r; }
+	inline FieldValue FieldValue::MakeVector2(Vector2 v)    { FieldValue r; r.kind = FieldKind::Vector2; r.vec2 = v; return r; }
+	inline FieldValue FieldValue::MakeColor(Color v)        { FieldValue r; r.kind = FieldKind::Color; r.color = v; return r; }
+	inline FieldValue FieldValue::MakeRect(Rect v)          { FieldValue r; r.kind = FieldKind::Rect;  r.rect = v; return r; }
+	inline FieldValue FieldValue::MakeEnum(std::int64_t v)  { FieldValue r; r.kind = FieldKind::Enum;  r.i = v; return r; }
+	inline FieldValue FieldValue::MakeComponentRef(std::uint64_t uuid) {
+		FieldValue r; r.kind = FieldKind::ComponentRef; r.i = static_cast<std::int64_t>(uuid); return r;
+	}
+	inline FieldValue FieldValue::MakeContainer(std::vector<FieldValue> items) {
+		FieldValue r; r.kind = FieldKind::Container; r.elements = std::move(items); return r;
 	}
 
 	// ═══════════════════════════════════════════════════════════
