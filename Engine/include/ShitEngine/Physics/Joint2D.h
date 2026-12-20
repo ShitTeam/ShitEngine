@@ -40,7 +40,6 @@ namespace Shit {
 		~Joint2D() override;
 
 		void onCreate() override;
-		void onAttach() override;
 		void onDetach() override;
 		void onDestroy() override;
 

@@ -28,7 +28,6 @@ namespace Shit {
 
 		// --- 生命周期 ---
 		void onCreate() override;
-		void onAttach() override;
 		virtual void onStart();         ///< 首次 update 前执行一次
 		virtual void onFixedUpdate(float fixedDt); ///< 固定步长执行（与物理同拍；Scene 固定步循环驱动）
 		virtual void onUpdate();        ///< 每帧执行

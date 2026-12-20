@@ -10,18 +10,6 @@ namespace Shit {
 		Component::onCreate();
 	}
 
-	void Behavior::onAttach() {
-		Component::onAttach();
-
-		// 广播给 Scene，由 BehaviorSystem 认领（解耦：不再查询具体系统类型）。
-		// 系统未注册时 registerComponent 返回 false → m_isRegistered=false，后续可补挂。
-		if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
-			m_isRegistered = scene->registerComponent(this);
-		} else {
-			m_isRegistered = false;
-		}
-	}
-
 	void Behavior::onStart() {}
 	void Behavior::onUpdate() {}
 
@@ -34,14 +22,8 @@ namespace Shit {
 	void Behavior::onCollisionExit(GameObject*) {}
 
 	void Behavior::onDetach() {
-		Component::onDetach();
-
-		if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
-			scene->unregisterComponent(this);
-		}
-
+		Component::onDetach();   // 基类统一向 Scene 广播卸下（BehaviorSystem 注销 + 清 m_isRegistered）
 		m_isStarted = false;
-		m_isRegistered = false;
 	}
 
 	void Behavior::onDestroy() {

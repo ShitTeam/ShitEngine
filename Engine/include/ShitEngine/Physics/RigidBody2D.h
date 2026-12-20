@@ -34,7 +34,6 @@ namespace Shit {
 		~RigidBody2D() override;
 
 		void onCreate() override;
-		void onAttach() override;
 		void onDetach() override;
 		void onDestroy() override;
 

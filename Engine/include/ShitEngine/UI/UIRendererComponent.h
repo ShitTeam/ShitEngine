@@ -21,8 +21,6 @@ namespace Shit {
 		UIRendererComponent();
 		~UIRendererComponent() override = default;
 
-		void onAttach() override;
-		void onDetach() override;
 		void onDestroy() override;
 
 		/// @brief 子类实现：在给定屏幕矩形内绘制自身（通过 Renderer 静态 API 绘制）

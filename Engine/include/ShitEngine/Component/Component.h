@@ -52,9 +52,15 @@ namespace Shit {
 		Component();
 		virtual ~Component() = default;
 
-virtual void onCreate() {}   // 组件创建时（有 owner，但可能尚未挂到场景）
-		virtual void onAttach() { m_isRegistered = true; }   // 组件挂载到活动场景时（基类默认标记已注册；依赖系统的组件在找不到系统时自行置回 false 以便补挂）
-		virtual void onDetach() {}   // 组件从场景卸下时
+		virtual void onCreate() {}   // 组件创建时（有 owner，但可能尚未挂到场景）
+		/// @brief 组件挂载到活动场景时。**基类默认实现是唯一的注册入口**：
+		/// 向 Scene 广播挂载，由 `onComponentAttached` 返回 true 的 System 认领并写 m_isRegistered。
+		/// 子类覆写时必须先调用 `Component::onAttach()`——不要再自己写
+		/// `m_isRegistered = scene->registerComponent(this)`（那段样板曾在 6 个组件族里各抄一遍）。
+		virtual void onAttach();
+		/// @brief 组件从场景卸下时。**基类默认实现是唯一的注销入口**：
+		/// 向 Scene 广播卸下并清 m_isRegistered。子类覆写时必须先调用 `Component::onDetach()`。
+		virtual void onDetach();
 		virtual void onDestroy() {}  // 组件销毁时
 
 		/// 反序列化完成后回调（Prefab::apply 逐组件调用一次，字段已写入）。

@@ -19,10 +19,6 @@ namespace Shit {
     AnimationComponent::AnimationComponent() = default;
     AnimationComponent::~AnimationComponent() = default;
 
-    void AnimationComponent::onAttach() {
-        Behavior::onAttach();  // 把自己注册进 BehaviorSystem
-    }
-
     void AnimationComponent::onStart() {
         // 有可序列化剪辑：播放默认剪辑；否则若已有当前动画则把首帧应用上去
         if (m_clips.empty()) {

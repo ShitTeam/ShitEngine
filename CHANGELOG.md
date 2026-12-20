@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+### 修复（系统注册显式化 —— PhysicsSystem2D 进默认系统 + 组件注册收口到基类）
+
+- **`PhysicsSystem2D` 改为 `Scene::init()` 的默认系统（第四个内建系统）**：此前它是「第一个 `RigidBody2D` 挂载时自愈 `registerSystem<PhysicsSystem2D>()`」——场景的系统列表取决于内容与反序列化顺序；编辑器「场景系统」页枚举 `getRegisteredSystemTypeNames()`，在挂刚体之前根本看不到 `PhysicsSystem2D`，重力/像素比例等反射字段没有入口可改。现在 `Scene::init()` 固定注册 **Behavior(0) / Physics(50) / Render(100) / UI(200)**：空场景也有物理世界（一次 `b2CreateWorld` 的开销），字段始终可编辑。**去掉 `RigidBody2D` / `Joint2D` 的 `onAttach` 自愈 `registerSystem`**；「数据尚未就绪」类自愈（`ensureSimulationState()` 补建刚体/关节、物理 API 前的 `ensureBody()`）保留。
+- **序列化适配（否则默认系统会吞掉物理设置）**：`kDefaultSystemNames` 增加 `PhysicsSystem2D`；落盘规则改为「默认系统且有反射字段 → 写；默认系统且无字段 → 不写；非默认系统 → 照旧全部写」——新存的 `.scene` 会带一条 `PhysicsSystem2D` 的 `m_gravity` / `m_pixelsPerMeter`，没有反射字段的 Behavior/Render/UI 仍不写。载入时**文件里列出的默认系统字段必须恢复**（旧代码 `kDefaultSystemNames.count(name) → continue` 会在 Physics 变成默认系统后把这些字段静默丢掉）；旧文件（无 `systems` 或没列 Physics）载入后保留默认物理设置。
+- **`Component::onAttach()` / `onDetach()` 成为唯一注册/注销入口**：`m_isRegistered = scene->registerComponent(this)`、`unregisterComponent(this)` 收口进基类；删除 6 个组件族（`Behavior` / `CameraComponent` / `RendererComponent` / `UIRendererComponent` / `RigidBody2D` / `Joint2D`）各抄一遍的样板，以及 `Behavior` / `Animator` / `AnimationComponent` 等「只调基类」的空覆写。`m_isRegistered` 语义明确为「被某个 System 的 `onComponentAttached` 认领」——没有系统处理的组件（如 `TransformComponent`）保持 `false`，之后注册新系统时 `System::init` 的补扫仍可再次认领（基类 `onAttach` 重新广播）。附带修正：碰撞体（Box/Circle）过去 `onDetach` 从不调 `unregisterComponent`，`PhysicsSystem2D::onComponentDetached` 里「碰撞体卸下清接触对」的分支是死代码——现在统一注销会走到它（清掉该刚体的活动接触对，下一固定步接触重建会重新 Enter）。
+- **`~Scene()` 调用 `destroy()`（幂等）**：`~Scene() = default` 时若调用方没显式 `destroy()`（解析失败丢弃半构建场景、单测局部对象…），组件 `onDestroy` 不跑、系统不销毁 → `b2World` 泄漏。Physics 成为默认系统后**每个** Scene 都持有一个世界，而 Box2D 是固定的 **128 个 world 槽位**数组——测试进程里几十个场景就会耗尽（`b2CreateWorld` 返回 `{0}`）。同时 `PhysicsSystem2D::~PhysicsSystem2D()` 调 `destroy()` 兜底；`init()` 对无效 world id 报 ERROR 而不是假装初始化成功。
+- **测试**：`test_scene.cpp` +3（默认含物理系统且空场景可 `update` / 未 init 场景不再隐式注册物理、晚注册经基类 `onAttach` 补挂 / `m_isRegistered` = 被系统认领）、`test_serialization.cpp` +2（物理字段往返 / 旧文件保留默认值）；既有系统测试补 `PhysicsSystem2D` 与优先级断言。159 → **164 用例，1704 → 1748 断言**（MinGW Debug 全绿，`ctest` 3/3）。
+- 文档：`AGENTS.md` / `CLAUDE.md` 的「物理系统自愈注册」段落改为「物理系统是默认系统」+ `~Scene` 说明 + 组件注册收口；`README.md` 同步；`PhysicsSystem2D.h` / `inspector.cpp` 等注释更新。
+
 ### 修复（对象模型不变量 —— 运行态新建对象「半在场」）
 
 - **运行态 `createGameObject` 新建的对象整整一帧 `m_scene == nullptr`**：旧实现把新对象放进 `m_pendingAdditions`，直到 `Scene::update` 末尾的 `processPendingAdditions` 才 `setScene`。后果：①`getScene()` 当帧返回 `nullptr`；②`setParent(已有父对象)` 被跨场景检查拒绝（父对象 `m_scene == scene`，新对象 `m_scene == nullptr`，不等 → WARN 后直接 return，**父子关系丢失**；同一帧新建的两个对象互相 `setParent` 反而成功，行为取决于父对象是否更早创建）；③`addComponent<Behavior>()` 因 `m_scene == nullptr` 跳过 `onAttach`，BehaviorSystem 当帧看不到它；④`containsGameObject` / `getGameObjects()` 查不到它。多个查询（`collectGameObjects`、`findGameObjectByName`、`hasEnabledCamera`、CApi 句柄解析）不得不各自打补丁覆盖 pending——「对象是否在场景里」没有单一答案。

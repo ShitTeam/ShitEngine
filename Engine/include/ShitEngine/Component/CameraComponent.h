@@ -18,9 +18,6 @@ namespace Shit {
 	public:
 		CameraComponent();
 
-		void onAttach() override;
-		void onDetach() override;
-
 		// 坐标转换
 		Vector2 worldToScreen(const Vector2& worldPosition) const;  ///< 世界坐标 → 屏幕像素坐标
 		Vector2 screenToWorld(const Vector2& screenPosition) const;  ///< 屏幕像素坐标 → 世界坐标

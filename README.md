@@ -25,13 +25,13 @@ ShitEngine 是一个从零构建、面向对象 + 组件化的轻量级 2D 游�
 
 ## 特性
 
-- **组件化架构** — `GameObject` 持有 `Component`，`System` 负责更新/渲染；`Behavior` 作为用户脚本基类，由 `BehaviorSystem` 自动驱动 `onStart/onUpdate`
+- **组件化架构** — `GameObject` 持有 `Component`，`System` 负责更新/渲染；`Behavior` 作为用户脚本基类，由 `BehaviorSystem` 自动驱动 `onStart/onUpdate`；对象**创建即属于场景**（立即入容器并触发 `onAttach`，只有销毁在运行态延迟到帧末）
 - **数据驱动场景** — 场景只来自 `.scene` 文件：编辑器、Runtime、关卡切换共用同一 `SceneSerializer`（反射 + JSON，v2 层级格式）；组件字段经 `SHIT_REFLECT` 反射标记自动序列化
 - **编译期反射** — libClang 扫描 `SHIT_REFLECT/SHIT_META/SHIT_ENUM` 宏生成 `.gen.h`；`TypeRegistry` 运行时按名称 / `type_index` 查询字段元信息，`ComponentRef<T>` 引用字段存组件 UUID，跨编辑会话稳定且永不悬垂
 - **动画状态机** — `Animator`（继承 Behavior）状态集 + 转换 + float/bool/trigger 参数驱动，支持"任意状态"转换与 `.anim` 剪辑资产；`AnimationClip` 可序列化（支持每帧独立时长），兼容旧 `AnimationComponent` 动态播放
 - **多相机渲染管线** — 分屏、比例视口、按 zIndex 排序、letterbox 等比缩放与最近邻像素对齐
 - **瓦片地图** — `Tilemap` 组件把瓦片集纹理按网格铺排成地图，反射字符串载体持久化网格数据，编辑器内左键+Shift 刷瓦片
-- **2D 物理** — Box2D 3.x 封装：`RigidBody2D` / 碰撞体 / `Joint2D` 关节（距离/铰链/焊接/滑动），自愈注册；物理接触驱动 `Behavior::onCollisionEnter/Stay/Exit` 碰撞回调
+- **2D 物理** — Box2D 3.x 封装：`RigidBody2D` / 碰撞体 / `Joint2D` 关节（距离/铰链/焊接/滑动），`PhysicsSystem2D` 随 `Scene::init` 默认注册；物理接触驱动 `Behavior::onCollisionEnter/Stay/Exit` 碰撞回调
 - **分层音频系统** — `AudioPlayer` 驱动 `AudioTrack` / `AudioTrackGroup`，增益层级 `master × group × track`，自动回收；`AudioSource` 组件挂载即播、可序列化
 - **内置 UI 系统** — Canvas / Image / Text / Button / TextInput（含 IME 中文输入），UIRenderSystem 独立于游戏渲染管线叠加绘制
 - **类型安全事件总线** — `EventBus` 缓冲队列模式，回调内可安全订阅/派发
@@ -57,7 +57,7 @@ Game                引擎主循环（Init / Run / Destroy，EngineContext 多�
 └── SceneManager       单一当前场景（LoadScene / LoadSceneFromFile）
     └── Scene
         ├── BehaviorSystem      驱动 Behavior onStart/onUpdate（priority 0）
-        ├── PhysicsSystem2D     Box2D 物理（priority 50，自愈注册）
+        ├── PhysicsSystem2D     Box2D 物理（priority 50，默认系统）
         ├── RenderSystem        多相机渲染管线（priority 100）
         ├── UIRenderSystem      UI 渲染 + Raycasting（priority 200）
         └── GameObject

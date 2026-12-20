@@ -299,8 +299,9 @@ TEST_CASE("scene: 系统可注册 / 查询 / 按名注册") {
 	SHIT_TEST_ENGINE_READY();
 
 	auto scene = makeScene();
-	// init() 已注册默认三系统
+	// init() 已注册默认系统（Behavior / Physics / Render / UI）
 	CHECK(scene->hasSystem<BehaviorSystem>());
+	CHECK(scene->hasSystem<PhysicsSystem2D>());
 	CHECK(scene->hasSystem<RenderSystem>());
 	CHECK(scene->hasSystem<UIRenderSystem>());
 	CHECK(scene->hasSystems());
@@ -328,7 +329,7 @@ TEST_CASE("scene: 系统按优先级排序执行") {
 	SHIT_TEST_ENGINE_READY();
 
 	auto scene = makeScene();
-	// 默认三系统 priority: Behavior(0) < Render(100) < UI(200)
+	// 默认系统 priority: Behavior(0) < Physics(50) < Render(100) < UI(200)
 	auto names = scene->getRegisteredSystemTypeNames();
 	REQUIRE(!names.empty());
 
@@ -337,10 +338,13 @@ TEST_CASE("scene: 系统按优先级排序执行") {
 		return -1;
 	};
 	const int behavior = indexOf("BehaviorSystem");
+	const int physics = indexOf("PhysicsSystem2D");
 	const int render = indexOf("RenderSystem");
 	REQUIRE(behavior >= 0);
+	REQUIRE(physics >= 0);
 	REQUIRE(render >= 0);
-	CHECK(behavior < render);   // 行为先于渲染
+	CHECK(behavior < physics);   // 行为（施力/设速）先于物理
+	CHECK(physics < render);     // 物理先于渲染
 }
 
 TEST_CASE("scene: destroy 清空全部对象与系统") {
@@ -373,4 +377,76 @@ TEST_CASE("scene: 行为组件被 BehaviorSystem 认领") {
 	// 首帧 update 驱动 onStart（由 BehaviorSystem 内部状态管理）
 	scene->update();
 	CHECK(behavior->isStarted());
+}
+
+// ── 系统注册：内建系统是 init 的固定集合（不再由组件「自愈」拉起）──────────
+
+TEST_CASE("scene: PhysicsSystem2D 是默认系统，空场景也有物理世界；未 init 的场景不隐式注册") {
+	SHIT_TEST_ENGINE_READY();
+
+	auto scene = makeScene();
+	auto* physics = scene->getSystem<PhysicsSystem2D>();
+	REQUIRE(physics != nullptr);
+	CHECK(scene->hasSystem("PhysicsSystem2D"));
+	CHECK(physics->getPriority() == 50);
+	CHECK(physics->getGravity().y == doctest::Approx(320.0f));
+	scene->update();   // 没有刚体的物理世界照常可 update
+
+	// 系统集合只由 Scene::init 决定，不再取决于「场景里挂了什么组件」：
+	// 未 init 的场景挂 RigidBody2D 不会像旧实现那样自愈注册 PhysicsSystem2D。
+	auto bare = std::make_unique<Scene>("Bare");
+	CHECK_FALSE(bare->hasSystems());
+	auto* go = bare->createGameObject("G");
+	go->addComponent<TransformComponent>();
+	auto* body = go->addComponent<RigidBody2D>();
+	REQUIRE(body != nullptr);
+	CHECK_FALSE(bare->hasSystem<PhysicsSystem2D>());
+	CHECK_FALSE(body->isRegistered());
+	CHECK_FALSE(body->hasValidBody());
+}
+
+TEST_CASE("scene: 默认注册的物理系统无需自愈即可认领刚体（晚注册走基类 onAttach 补挂）") {
+	SHIT_TEST_ENGINE_READY();
+
+	auto scene = makeScene();
+	auto* go = scene->createGameObject("Body");
+	go->addComponent<TransformComponent>();
+	auto* body = go->addComponent<RigidBody2D>();
+	REQUIRE(body != nullptr);
+	// 物理世界在 Scene::init 时已创建 → 组件挂载即被认领并建体（不再需要 onAttach 里自愈注册）
+	CHECK(body->isRegistered());
+	CHECK(body->hasValidBody());
+	CHECK(body->getBodyIndex() != 0);
+
+	// 未 init 的场景先挂刚体：此时没有系统可认领（m_isRegistered=false）。
+	// 之后补注册 PhysicsSystem2D → System::init 补扫未注册组件 → 基类 onAttach 重新广播 → 认领并建体。
+	auto bare = std::make_unique<Scene>("Bare");
+	auto* go2 = bare->createGameObject("Body2");
+	go2->addComponent<TransformComponent>();
+	auto* body2 = go2->addComponent<RigidBody2D>();
+	REQUIRE(body2 != nullptr);
+	CHECK_FALSE(body2->isRegistered());
+	CHECK_FALSE(body2->hasValidBody());
+	bare->registerSystem<PhysicsSystem2D>();
+	CHECK(body2->isRegistered());
+	CHECK(body2->hasValidBody());
+}
+
+TEST_CASE("scene: m_isRegistered 表示被系统认领（无系统处理的组件保持 false，可被补扫）") {
+	SHIT_TEST_ENGINE_READY();
+
+	auto scene = makeScene();
+	auto* go = scene->createGameObject("G");
+	auto* transform = go->addComponent<TransformComponent>();
+	auto* camera = go->addComponent<CameraComponent>();
+	auto* behavior = go->addComponent<Behavior>();
+	REQUIRE(transform != nullptr);
+	REQUIRE(camera != nullptr);
+	REQUIRE(behavior != nullptr);
+
+	// 注册状态由 Component::onAttach 基类统一广播得出：被某个 System 的
+	// onComponentAttached 认领才为 true；没有任何系统处理 TransformComponent → false。
+	CHECK_FALSE(transform->isRegistered());
+	CHECK(camera->isRegistered());    // RenderSystem 认领
+	CHECK(behavior->isRegistered());  // BehaviorSystem 认领
 }

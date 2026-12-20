@@ -17,34 +17,8 @@ namespace Shit {
 		Component::onCreate();
 	}
 
-	void RigidBody2D::onAttach() {
-		Component::onAttach();
-
-		// 广播给 Scene，由 PhysicsSystem2D 认领并创建物理体（解耦：不再查询具体系统类型）。
-		// 系统未注册时 registerComponent 返回 false → m_isRegistered=false，后续可补挂。
-		if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
-			m_isRegistered = scene->registerComponent(this);
-			if (!m_isRegistered) {
-				// 自愈：数据驱动场景（.scene 加载 / 编辑器场景编辑）不预注册物理系统
-				//（P6/P7 迁移后场景 init 只带 Behavior/Render/UI 三系统），首个刚体挂载
-				// 时自动补注册 PhysicsSystem2D 并重试认领——Runtime 与编辑器所有路径统一；
-				// 已注册场景里重复挂刚体时 registerSystem 幂等返回现有系统。
-				scene->registerSystem<PhysicsSystem2D>();
-				m_isRegistered = scene->registerComponent(this);
-			}
-		} else {
-			m_isRegistered = false;
-		}
-	}
-
 	void RigidBody2D::onDetach() {
-		Component::onDetach();
-
-		// 广播卸下，由 PhysicsSystem2D 销毁物理体并注销
-		if (auto* scene = m_owner ? m_owner->getScene() : nullptr) {
-			scene->unregisterComponent(this);
-		}
-
+		Component::onDetach();   // 统一广播 → PhysicsSystem2D 销毁物理体并注销（基类负责）
 		// 兜底：若物理体仍有效（系统未处理，如场景销毁时系统已先销毁），直接销毁
 		if (m_bodyValid) {
 			b2BodyId bodyId = Internal::MakeBodyId(m_bodyIndex, m_bodyWorld0, m_bodyGeneration);
