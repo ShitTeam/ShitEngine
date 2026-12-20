@@ -24,6 +24,15 @@ namespace {
 		scene->init();
 		return scene;
 	}
+
+	/// 临时把引擎切到"运行态"（等价 Runtime 主循环 / 编辑器播放），离开作用域复位。
+	/// 运行态下对象的创建/删除语义此前完全没有测试覆盖。
+	struct RunningModeGuard {
+		RunningModeGuard() { Game::SetIsRunning(true); }
+		~RunningModeGuard() { Game::SetIsRunning(false); }
+		RunningModeGuard(const RunningModeGuard&) = delete;
+		RunningModeGuard& operator=(const RunningModeGuard&) = delete;
+	};
 }
 
 TEST_CASE("scene: createGameObject 立即入容器（非运行态）") {
@@ -36,7 +45,77 @@ TEST_CASE("scene: createGameObject 立即入容器（非运行态）") {
 	REQUIRE(go != nullptr);
 	CHECK(scene->getGameObjects().size() == 1);
 	CHECK(go->getScene() == scene.get());
-	// 非运行态：不入 pending 队列
+	// 创建即入容器（运行态与编辑态一致，见下方运行态用例）
+}
+
+TEST_CASE("scene: 运行态创建即属于场景（getScene / 入容器 / contains）") {
+	SHIT_TEST_ENGINE_READY();
+	RunningModeGuard running;
+
+	auto scene = makeScene();
+	auto* go = scene->createGameObject("Runtime");
+
+	// 旧实现：运行态新对象的 m_scene 到帧末才写入，当帧 getScene() 返回 nullptr
+	CHECK(go->getScene() == scene.get());
+	CHECK(scene->getGameObjects().size() == 1);
+	CHECK(scene->containsGameObject(go));
+	CHECK(scene->findGameObjectByName("Runtime") == go);
+	CHECK(scene->collectGameObjects().size() == 1);
+}
+
+TEST_CASE("scene: 运行态新建对象当帧可挂到已有父对象下") {
+	SHIT_TEST_ENGINE_READY();
+	RunningModeGuard running;
+
+	auto scene = makeScene();
+	auto* parent = scene->createGameObject("Parent");
+	auto* child = scene->createGameObject("Child");   // 旧实现：m_scene 为空到帧末
+
+	child->setParent(parent);                         // 旧实现：跨场景检查拒绝（nullptr != scene）
+	CHECK(child->getParent() == parent);
+	REQUIRE(parent->getChildren().size() == 1);
+	CHECK(parent->getChildren()[0] == child);
+
+	// 先建子、后建父的顺序同样立即成立，且不串到别的父对象
+	auto* orphan = scene->createGameObject("Orphan");
+	auto* lateParent = scene->createGameObject("LateParent");
+	orphan->setParent(lateParent);
+	CHECK(orphan->getParent() == lateParent);
+	CHECK(parent->getChildren().size() == 1);
+}
+
+TEST_CASE("scene: 运行态 addComponent 立即 onAttach 并被系统认领") {
+	SHIT_TEST_ENGINE_READY();
+	RunningModeGuard running;
+
+	auto scene = makeScene();
+	auto* go = scene->createGameObject("Runner");
+	auto* behavior = go->addComponent<Behavior>();
+	REQUIRE(behavior != nullptr);
+	// 旧实现：m_scene 为空 → onAttach 被跳过 → 帧末 setScene 才补；当帧 isRegistered 为 false
+	CHECK(behavior->isRegistered());
+
+	// 同一帧 update flush BehaviorSystem 的待处理队列 → 首次 onStart
+	scene->update();
+	CHECK(behavior->isStarted());
+}
+
+TEST_CASE("scene: 运行态删除仍延迟到帧末（update 统一清理）") {
+	SHIT_TEST_ENGINE_READY();
+	RunningModeGuard running;
+
+	auto scene = makeScene();
+	auto* go = scene->createGameObject("Doomed");
+	go->addComponent<TransformComponent>();
+
+	scene->removeGameObject(go);
+	// 运行态：只标记，不立即释放——回调里的代码仍可安全引用/遍历
+	CHECK(scene->containsGameObject(go));
+	CHECK(scene->getGameObjects().size() == 1);
+
+	scene->update();
+	CHECK(scene->getGameObjects().empty());
+	CHECK_FALSE(scene->containsGameObject(go));
 }
 
 TEST_CASE("scene: 同名对象可共存，findGameObjectByName 返回首个") {
@@ -274,8 +353,7 @@ TEST_CASE("scene: destroy 清空全部对象与系统") {
 
 	scene->destroy();
 	CHECK(scene->getGameObjects().empty());
-	// findGameObjectByName 同时覆盖正式容器与 pending 队列，
-	// 因此查不到即证明两处都已清空
+	// 查不到即证明对象已全部清空
 	CHECK(scene->findGameObjectByName("A") == nullptr);
 	CHECK(scene->findGameObjectByName("B") == nullptr);
 	CHECK_FALSE(scene->hasSystems());

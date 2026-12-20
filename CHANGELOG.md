@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+### 修复（对象模型不变量 —— 运行态新建对象「半在场」）
+
+- **运行态 `createGameObject` 新建的对象整整一帧 `m_scene == nullptr`**：旧实现把新对象放进 `m_pendingAdditions`，直到 `Scene::update` 末尾的 `processPendingAdditions` 才 `setScene`。后果：①`getScene()` 当帧返回 `nullptr`；②`setParent(已有父对象)` 被跨场景检查拒绝（父对象 `m_scene == scene`，新对象 `m_scene == nullptr`，不等 → WARN 后直接 return，**父子关系丢失**；同一帧新建的两个对象互相 `setParent` 反而成功，行为取决于父对象是否更早创建）；③`addComponent<Behavior>()` 因 `m_scene == nullptr` 跳过 `onAttach`，BehaviorSystem 当帧看不到它；④`containsGameObject` / `getGameObjects()` 查不到它。多个查询（`collectGameObjects`、`findGameObjectByName`、`hasEnabledCamera`、CApi 句柄解析）不得不各自打补丁覆盖 pending——「对象是否在场景里」没有单一答案。
+- **修复**：删除 `m_pendingAdditions` 与 `processPendingAdditions`——**创建即属于场景**（运行态与编辑态同一条路径：先入 `m_gameObjects` → 立即 `setScene` → `bumpGeneration`），只有**销毁**区分运行态（延迟到帧末）与编辑态（立即）。`Scene::addGameObject` / `createGameObject` 先存裸指针再 `setScene`：`onAttach` 回调内可能再创建对象（`vector` 重分配），不能再用 `m_gameObjects.back()` 摸容器。
+- **测试**：`Tests/test_scene.cpp` 新增 4 个运行态用例（`Game::SetIsRunning(true)` + RAII guard 复位）——此前全仓库**没有任何测试覆盖运行态分支**（`SetIsRunning` 在 `Tests/` 零命中）：创建即入容器/getScene/contains/find；运行态新建对象当帧可挂到已有父对象下（含先建子后建父的顺序）；`addComponent<Behavior>` 立即 `onAttach` 并被认领、同帧 `update` 触发 `onStart`；运行态删除仍延迟到帧末。用例总数 155 → **159，断言 1687 → 1704**（MinGW Debug 全绿；ctest 3/3）。
+- 文档：`AGENTS.md` / `CLAUDE.md` 增补「对象在场的不变量」；相关注释同步（`ShitApi.h` / `ShitApi.cpp` / `ShitApiHandles.*` / `SceneSerializer.cpp` / `Editor/preview.cpp` / C# SDK 的 `Scene.CreateGameObject` 与 `Backends.cs` XML 文档）。
+
 ### 修复（Phase 3 收尾 —— 6 个"整条链路跑不通"的缺陷）
 
 > 这些缺陷有一个共同特征：**单元测试全绿，但真实的编辑器 / 导出游戏里链路是断的**。

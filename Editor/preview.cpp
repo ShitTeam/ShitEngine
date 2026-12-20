@@ -587,10 +587,9 @@ void EnginePreview::tick()
         ensureCameras();        // 编辑器相机被（误）删/未建：自愈补齐，保证循环继续
         refreshCameras();
     }
-    // 注意：不因相机缺失而提前 return——播放态 ensureCameras() 新建的对象走延时
-    // 添加（m_pendingAdditions），要等下方 SceneManager::Update() 统一 flush 才进
-    // 容器；提前 return 会让对象永远进不了场景，双视口永久冻结。缺失的相机由
-    // 各 pass 的空守卫跳过、pass 后重新定位。
+    // 注意：不因相机缺失而提前 return——ensureCameras() 新建的对象当帧即入容器
+    // （创建即属于场景，见 Scene::createGameObject），但下方各 pass 仍需要它存在才
+    // 能出画面；缺失的相机由各 pass 的空守卫跳过、pass 后重新定位。
 
     Shit::Time::Update();
     Shit::EventBus::ProcessEvents();
@@ -605,9 +604,8 @@ void EnginePreview::tick()
     // 播放中游戏逻辑可能 LoadScene 整体替换场景（旧场景销毁）——立即重取 m_scene，
     // 否则下方 refreshCameras/渲染会解引用已释放的 Scene（UAF）。
     m_scene = Shit::SceneManager::GetCurrentScene();
-    // 播放中 ensureCameras()/游戏逻辑创建的对象此刻才入容器；游戏逻辑也可能在
-    // update 中销毁相机 → 每个 pass 后重新定位，既让新建的相机立即可用，也防
-    // 本帧缓存指针在 pass 间变成悬垂。
+    // 游戏逻辑可能在 update 中创建/销毁相机 → 每个 pass 后重新定位，既让新建的
+    // 相机立即可用，也防本帧缓存指针在 pass 间变成悬垂。
     refreshCameras();
     if (m_gameCam && Shit::Renderer::ReadPixels(m_pixels.data(), m_logicalWidth * 4)) {
         QImage image(m_pixels.data(), m_logicalWidth, m_logicalHeight,

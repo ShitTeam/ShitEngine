@@ -17,8 +17,8 @@
  * │ 最直觉的实现是维护 `unordered_map<uint64_t, GameObject*>`。它有个致命  │
  * │ 缺口：**对象销毁的那一刻必须在表里删除条目**，而这个引擎销毁对象的地方 │
  * │ 有好几处（`Scene::update` 的延迟清理、`Scene::removeGameObject` 的两条  │
- * │ 路径、`Scene::destroy`、`Scene::processPendingAdditions` 里的墓碑、      │
- * │ `GameObject::clean`），任何一处漏了就是一条能解引用的悬垂指针。        │
+ * │ 路径、`Scene::destroy`、`GameObject::clean`），任何一处漏了就是一条     │
+ * │ 能解引用的悬垂指针。                                                     │
  * │ 让"正确性"依赖"所有销毁路径都记得通知我"，是给自己埋雷。              │
  * │                                                                    │
  * │ 这里反过来做：**句柄 → 指针的解析是"现查"，不是"查表"**。            │
