@@ -63,7 +63,6 @@ namespace ShitEngine.Reflection
                 scriptType.FullName ?? scriptType.Name,
                 componentAttr?.DisplayName ?? "",
                 componentAttr?.Category ?? "",
-                componentAttr?.AllowMultiple ?? false,
                 members);
         }
 
@@ -520,9 +519,6 @@ namespace ShitEngine.Reflection
         /// <summary>编辑器菜单分组。</summary>
         public string Category { get; }
 
-        /// <summary>是否允许同一对象上挂多个实例。</summary>
-        public bool AllowMultiple { get; }
-
         /// <summary>已导出成员（基类在前，同名只保留最派生的）。</summary>
         public IReadOnlyList<ExportedMember> Members { get; }
 
@@ -536,7 +532,6 @@ namespace ShitEngine.Reflection
             string qualifiedName,
             string displayName,
             string category,
-            bool allowMultiple,
             IReadOnlyList<ExportedMember> members)
         {
             ScriptType = scriptType ?? throw new ArgumentNullException(nameof(scriptType));
@@ -544,7 +539,6 @@ namespace ShitEngine.Reflection
             QualifiedName = qualifiedName ?? "";
             DisplayName = displayName ?? "";
             Category = category ?? "";
-            AllowMultiple = allowMultiple;
             Members = members ?? Array.Empty<ExportedMember>();
         }
 

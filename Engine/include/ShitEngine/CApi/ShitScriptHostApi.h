@@ -366,7 +366,6 @@ Shit_CreateScriptHostApi(uint32_t requestedAbiVersion);
  *     "qualifiedName": "MyGame.Player",       // C# 全名（TypeInfo::qualifiedName）
  *     "displayName":   "玩家",                // 检查器显示名（空 = 用 name）
  *     "category":      "",                    // Add Component 菜单分组
- *     "allowMultiple": false,                 // 同对象能否挂多个（C++ 侧恒 false）
  *     "members": [                            // [Export] 成员，基类在前
  *       {
  *         "name":            "Speed",         // 成员名（序列化键）
@@ -392,6 +391,10 @@ Shit_CreateScriptHostApi(uint32_t requestedAbiVersion);
  *
  * 缺字段一律按默认值处理（引擎侧不因缺键报错）：热重载/版本漂移时
  * "旧描述符缺新字段"必须是降级而不是失败，与 `.scene` 的向后兼容同策略。
+ *
+ * 旧宿主曾额外输出 `"allowMultiple"` 键，引擎从未读取过它。按「每类型一组件」
+ * 的硬约束（`GameObject.h` 类注释），这个键已从契约删除；引擎忽略未知键，
+ * 因此新旧宿主混用不会失败。
  *
  * `kind` / `elementKind` / `assetType` 的数值是**跨语言二进制契约**，
  * 由 `Scripting/tests/.../CrossLanguageContractTests.cs` 逐个写死钉住。

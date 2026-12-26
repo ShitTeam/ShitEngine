@@ -248,6 +248,22 @@ typedef struct ShitApiTable {
 | **D4** | **资产引用** | ①路径字符串（1.7 现状：`AssetRef` 已建但内部存路径）②GUID + `.meta` | **②是你的终局，但不必先于 C#**。`FieldKind::AssetRef` 与 `FieldMeta::assetType` 已建好（1.7），GUID 化时只换 `ReadRawValue`/`WriteRawValue` 的实现、不碰 C# 字段写法。**顺序：FieldKind → C# → 资产数据库。** |
 | **D5** | **测试门槛** | ①继续人工验证 ②引入 doctest + ctest + CI test job | **②，且必须在 §3.1/§3.2 重构之前落地**。你要动的是对象身份和序列化内核，没有测试网等于闭眼改承重墙。这是本评审唯一「无脑照做」的决策。 |
 
+### D6 · 每类型一组件（2026-12-26 已拍板：**保持硬约束**）
+
+**决策**：同一个 `GameObject` 上，**每种组件类型至多存在一个实例**。原生组件与 C# 脚本一视同仁——**一个脚本类也是一种组件类型**，同一对象不能挂两份同类脚本；要两份同类行为请建两个对象，或拆成两个脚本类。容器键保持 `uint32_t typeId`，不引入「typeId + 实例序号」。
+
+**为什么不改成 Unity 式多实例**：2D 游戏当前的需求（复合碰撞体可拆成子对象或不同碰撞体类型、同一脚本类多份参数通常对应两个实体）用不上；而多实例要同时改容器键、`getComponent` 家族、C ABI 句柄语义、检查器「Add Component」菜单（置灰规则）、`.scene`/`.prefab` 条目与 `Prefab::apply` 的合并逻辑，收益小、回归面大。**如果将来真的需要，另开设计**（反转成本已经写进 `GameObject.h` 的类注释），不要顺手加开关。
+
+**落地的"显式化"**（此前该约束只藏在容器形状里，没有任何文档声明，测试也只有零散三条）：
+
+- **文档**：`Engine/include/ShitEngine/GameObject/GameObject.h` 类注释新增「硬约束：每类型一组件」整段，并写明 `addComponent<T>` / `addComponentInstance` / `getComponent` / `.scene` / C# `AddComponent<T>` / 编辑器菜单六个入口的一致语义；C# SDK 的 `ScriptComponentAttribute`、`GameObject.AddComponent<T>`、`Scene.AddComponent` XML 文档同步；`AGENTS.md`/`CLAUDE.md` 的「GameObject / Component 模式」段落加入该约束；`README.md` 特性列表提一句。
+- **删掉误导性的多实例开关**：C# `ScriptComponentAttribute.AllowMultiple` 从**未被引擎实现**（`ScriptBridge` 从不读描述符里的 `allowMultiple`，`ShitScriptHostApi.h` 也注明"C++ 侧恒 false"），写 `AllowMultiple = true` 只会静默无效、让用户以为挂了多份。现已从 `ScriptComponentAttribute`、`ScriptTypeDescriptor`、`ExportScanner`、宿主描述符 JSON 与 `ShitScriptHostApi.h` 的契约注释中一并删除；引擎本就忽略未知 JSON 键，新旧宿主混用不会失败。`ExportScannerTests.ScriptComponentAttribute_HasNoMultiInstanceSwitch` 钉住"不提供开关"。
+- **Editor「Add Component」菜单真正列出 C# 脚本类型**：`ScriptBridge::registerManagedTypes` 此前没有为托管 `TypeInfo` 挂反射基类链，而菜单的 `isComponentDerived` 与 `ComponentRef` 可赋值性检查（`isAssignable`）都沿 `baseType` 链查找 `"Component"`——脚本类型因此**永远不出现在菜单里**（`preview.cpp` 注释里"菜单多几个 C# 类型（点上去也真能用）"此前并未兑现）。现注册时 `builder.Base("Behavior")`（`Behavior` 的 `baseType` 是 `Component`；`ManagedComponent` 自身没有反射 `TypeInfo`）。**只加这一行还不够**：`ScriptBridge` 走的是 `TypeRegistry::Register(builder.Finish())` 而不是 `builder.Register<T>()`，而 `TypeRegistry::registerType` 此前不解析 `baseTypeName`（只有 `builder.Register<T>()` 第 388 行或 `ResolveBases()` 才解析）→ `baseType` 仍为 `nullptr`。现 `registerType` 在注册时统一就地解析一次 `baseTypeName`（解析不到留待 `ResolveBases()`），对所有直接 `Register(TypeInfo&&)` 的调用方都生效。脚本类型由此与原生组件走同一套菜单/置灰逻辑：已持有的类型置灰并标「（已有）」。
+- **测试**：新增 `Tests/test_component_uniqueness.cpp`（8 个用例）逐个入口钉住——`addComponent<T>` 第二次不构造不重跑生命周期；`addComponentInstance` 丢弃并销毁重复实例（不进 `onCreate`/`onAttach`、不泄漏、不覆盖已有字段与 UUID）；反射工厂路径同样落到已有实例；**托管脚本**不同类可共存、同一类第二份被丢弃、移除后可重挂；`.scene` 同类型重复条目合并为一个实例（后条目字段覆盖前者，再保存自愈为单条）；`Prefab::apply` 对已有组件与重复条目都归并到同一实例；"至多一个"不是"一生一个"（移除后可重加）。C ABI 幂等由既有 `tests/capi_smoke.c` 钉住，C# `AddComponent<T>` 由 `ScriptDispatcherTests` 钉住。
+- **自动化冒烟（把真机 E2E 的引擎侧链路变成可重复测试）**：新增 `Tests/scriptbridge_e2e.cpp`（可执行 `ShitScriptBridgeE2E`，`if(TARGET ShitScriptHost)` 下构建，无宿主/无 .NET 时返回 77 SKIP，与 `scripthost_smoke/e2e` 同一约定）。它在**同一个进程、同一份 `ShitEngine.dll`** 里走 `ScriptBridge::Load(exeDir/ShitScriptHost.dll, exeDir/SampleScripts.dll)`（与 Editor/Runtime 同一入口），58 条检查覆盖：宿主就绪 → 托管类型注册/稳定 typeId → **反射基类链到 Component**（本轮修复的回归）→ 描述符 JSON 无 `allowMultiple` → `.scene` 里的 `SamplePlayer` 反序列化成 `ManagedComponent` 且 `Speed=123`/`Title`/`Health=77` 经挂载前入队 + 建成后重放生效 → `SceneManager::Update()` 驱动 `OnStart`（Title→「已开始」）→ `FieldInfo` 写 `Speed=456` 读回 → **同一对象再加一份 `SamplePlayer` 被丢弃返回已有、`SampleSpinner` 另占槽位共存、重复 Spinner 也被丢弃** → `ReloadWithSceneBarrier("")` 成功、同 typeId、**字段 456/「热重载前」/77 全部保留**、`isStarted` 复位、再次 update 重新 `OnStart` → 先 `SceneManager::Destroy()` 后 `Unload()`、类型注销。此前只有真机 Editor 手点才走到 `ScriptBridge` 这一层；CI 的 Windows job 只要构建了宿主（它已装 .NET 10），ctest 就会自动跑它。
+
+**若未来要反转**（单开设计、不要局部打补丁）：容器键需容纳多个实例（`typeId` + 实例序号或 vector），`getComponent<T>()` 约定"返回第一个"并新增 `getComponents<T>()`/`getComponentAt`，C ABI `GameObject_GetComponent`/`AddComponent`/`RemoveComponent` 必须定义多实例下的语义并只追加新函数，编辑器菜单不再置灰而是允许重复添加、检查器要能区分同名组件，`.scene`/`.prefab` 格式与 `Prefab::apply` 的"同类型合并"逻辑全部要改；`ScriptComponentAttribute.AllowMultiple` 只有在那一整套落地后才配重新出现。
+
 ---
 
 ## 6. 分阶段计划

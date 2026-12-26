@@ -26,6 +26,8 @@ add_executable(ShitEngineTests
     test_serialization.cpp
     # ── 场景/对象模型 ──
     test_scene.cpp
+    # 「每类型一组件」已拍板约束（2026-12-26）
+    test_component_uniqueness.cpp
     # ── 固定步时序 ──
     test_fixed_step.cpp
     # ── 资源路径 ──
@@ -149,5 +151,29 @@ if(TARGET ShitScriptHost)
     set_tests_properties(ShitScriptHostE2E PROPERTIES
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         TIMEOUT 120
+        SKIP_RETURN_CODE 77)
+
+    # ── 引擎侧 ScriptBridge 端到端冒烟（真宿主 + 真 CLR + 进程内同一份 ShitEngine.dll）──
+    #
+    # 与上面两个 C 测试的分工：`scripthost_smoke/e2e` 直接调宿主函数表（绕开引擎）；
+    # 本目标走 Editor / Runtime 用的同一个入口 `ScriptBridge::Load`，在真实引擎进程里
+    # 验证「托管类型注册 → 反射基类链 → .scene 反序列化托管组件 → 字段重放 → OnStart
+    # 派发 → FieldInfo 读写 → 每类型一组件 → 热重载保留字段值 → 有序卸载」。
+    # 上一轮 Editor 真机 E2E 的引擎侧链路由此变成可重复的自动冒烟（不再只靠手点）。
+    # 没有宿主/程序集/运行时 → 返回 77（SKIP），与两个 C 测试同一约定。
+    add_executable(ShitScriptBridgeE2E scriptbridge_e2e.cpp)
+    target_link_libraries(ShitScriptBridgeE2E PRIVATE ShitEngine)
+    set_target_properties(ShitScriptBridgeE2E PROPERTIES
+        CXX_STANDARD 20
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    if(MSVC)
+        target_compile_options(ShitScriptBridgeE2E PRIVATE /utf-8)
+    endif()
+    # 示例脚本程序集由 ShitScriptHostE2E 的 POST_BUILD 构建并拷进 bin/，保证先于本测试运行
+    add_dependencies(ShitScriptBridgeE2E ShitScriptHostE2E)
+    add_test(NAME ShitScriptBridgeE2E COMMAND ShitScriptBridgeE2E)
+    set_tests_properties(ShitScriptBridgeE2E PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        TIMEOUT 180
         SKIP_RETURN_CODE 77)
 endif()
