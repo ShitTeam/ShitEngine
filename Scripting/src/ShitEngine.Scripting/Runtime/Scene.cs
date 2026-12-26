@@ -63,6 +63,9 @@ namespace ShitEngine
         /// <remarks>
         /// 非泛型版本，供数据驱动的场合（「按配置里的类型名字符串挂组件」）使用。
         /// 泛型版本见 <see cref="GameObject.AddComponent{T}"/>。
+        /// <para>
+        /// <b>每类型一组件（硬约束）</b>：对象已持有该类型时返回已有实例的句柄，不新建。
+        /// </para>
         /// </remarks>
         public static Component? AddComponent(GameObject gameObject, string typeName)
         {

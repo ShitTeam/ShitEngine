@@ -477,7 +477,6 @@ namespace ShitEngine.Hosting
             AppendString(sb, "qualifiedName", d.QualifiedName).Append(',');
             AppendString(sb, "displayName", d.DisplayName).Append(',');
             AppendString(sb, "category", d.Category).Append(',');
-            sb.Append("\"allowMultiple\":").Append(d.AllowMultiple ? "true" : "false").Append(',');
             sb.Append("\"members\":[");
             for (int i = 0; i < d.Members.Count; ++i)
             {

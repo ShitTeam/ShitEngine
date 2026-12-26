@@ -148,6 +148,11 @@ namespace ShitEngine
 
         /// <summary>添加组件并返回句柄；已存在同类型时返回已有的；失败返回 <see langword="null"/>。</summary>
         /// <typeparam name="T">组件包装类型。</typeparam>
+        /// <remarks>
+        /// <b>每类型一组件（硬约束）</b>：每个对象每种组件类型至多一个实例，脚本类也算一种类型。
+        /// 已持有时返回的句柄与首次添加得到的是同一个（不新建、不替换、不重置字段）；
+        /// 要两份同类脚本请建两个对象，或拆成两个脚本类。
+        /// </remarks>
         public T? AddComponent<T>()
             where T : Component, new()
         {

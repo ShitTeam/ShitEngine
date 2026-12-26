@@ -341,6 +341,17 @@ bool ScriptBridge::registerManagedTypes() {
             ? ReflectType(name.c_str(), sizeof(ManagedComponent))
             : ReflectType(name.c_str(), sizeof(ManagedComponent), qualifiedName.c_str());
 
+        // 反射基类链：脚本类在 C++ 侧统一由 ManagedComponent 代理（它继承 Behavior），
+        // 而托管描述符只报脚本类自己的名字，**不会**替我们挂基类。必须显式挂到
+        // "Behavior"（其 baseType 是 Component）上——Editor 的「Add Component」菜单
+        // （Editor/componentmenu.h 的 isComponentDerived）与 ComponentRef 可赋值性
+        // 检查（Editor/fieldwidgets.cpp 的 isAssignable）都是沿 baseType 链找基类的。
+        // 不挂链的后果是静默的：脚本照常能跑，但**永远不会出现在 Add Component 菜单里**，
+        // 也拖不进 ComponentRef<Behavior> 字段——而 preview.cpp 里"菜单多几个 C# 类型"
+        // 的注释会变成谎话。不挂 "ManagedComponent"：它本身没有反射 TypeInfo
+        //（只有 SHIT_REFLECT_BODY，没有 SHIT_REFLECT），Base("ManagedComponent") 解析不到。
+        builder.Base("Behavior");
+
         // ── 字段（[Export] 成员）──
         auto membersIt = desc.find("members");
         if (membersIt != desc.end() && membersIt->is_array()) {

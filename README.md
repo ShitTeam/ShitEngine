@@ -25,7 +25,7 @@ ShitEngine 是一个从零构建、面向对象 + 组件化的轻量级 2D 游�
 
 ## 特性
 
-- **组件化架构** — `GameObject` 持有 `Component`，`System` 负责更新/渲染；`Behavior` 作为用户脚本基类，由 `BehaviorSystem` 自动驱动 `onStart/onUpdate`；对象**创建即属于场景**（立即入容器并触发 `onAttach`，只有销毁在运行态延迟到帧末）
+- **组件化架构** — `GameObject` 持有 `Component`，`System` 负责更新/渲染；`Behavior` 作为用户脚本基类，由 `BehaviorSystem` 自动驱动 `onStart/onUpdate`；对象**创建即属于场景**（立即入容器并触发 `onAttach`，只有销毁在运行态延迟到帧末）；**每类型一组件**是显式硬约束——同一对象上每种组件类型（含每个 C# 脚本类）至多一个实例，重复添加返回已有实例（见 [ARCHITECTURE_ROADMAP.md](ARCHITECTURE_ROADMAP.md) §5 D6）
 - **数据驱动场景** — 场景只来自 `.scene` 文件：编辑器、Runtime、关卡切换共用同一 `SceneSerializer`（反射 + JSON，v2 层级格式）；组件字段经 `SHIT_REFLECT` 反射标记自动序列化
 - **编译期反射** — libClang 扫描 `SHIT_REFLECT/SHIT_META/SHIT_ENUM` 宏生成 `.gen.h`；`TypeRegistry` 运行时按名称 / `type_index` 查询字段元信息，`ComponentRef<T>` 引用字段存组件 UUID，跨编辑会话稳定且永不悬垂
 - **动画状态机** — `Animator`（继承 Behavior）状态集 + 转换 + float/bool/trigger 参数驱动，支持"任意状态"转换与 `.anim` 剪辑资产；`AnimationClip` 可序列化（支持每帧独立时长），兼容旧 `AnimationComponent` 动态播放

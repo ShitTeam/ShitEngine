@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ShitEngine.Reflection;
 using Xunit;
 
@@ -30,6 +31,26 @@ namespace ShitEngine.Tests
             Assert.Contains("Lives", names);          // 字段
             Assert.Contains("TexturePath", names);    // 资产字段
             Assert.DoesNotContain("Unmarked", names); // 无特性 → 不导出
+        }
+
+        [Fact]
+        public void ScriptComponentAttribute_HasNoMultiInstanceSwitch()
+        {
+            // 「每类型一组件」是引擎硬约束（ARCHITECTURE_ROADMAP.md §5 D6）：
+            // 同一个 GameObject 上，每种脚本类型至多挂一个实例。
+            // SDK 不提供多实例开关——曾经的 AllowMultiple 从未被引擎读取，
+            // 设成 true 只会静默无效；设成 false 又是废话。删除它，让"想挂多份"
+            // 的人在设计期就撞上编译错误，而不是运行期发现第二份被静默丢弃。
+            Assert.Null(typeof(ScriptComponentAttribute).GetProperty("AllowMultiple"));
+
+            string[] properties = typeof(ScriptComponentAttribute)
+                .GetProperties(System.Reflection.BindingFlags.Public
+                    | System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.DeclaredOnly)
+                .Select(p => p.Name)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToArray();
+            Assert.Equal(new[] { "Category", "DisplayName" }, properties);
         }
 
         [Fact]
