@@ -50,6 +50,20 @@ void TypeRegistry::registerType(TypeInfo info) {
 	}
 	info.source = m_currentSource;  // 标记注册来源（空=引擎，否则=插件名）
 
+	// ── 1.5) 延迟基类名就地解析 ─────────────────────────
+	// `ReflectType(...).Base("Behavior")` 再直接 `TypeRegistry::Register(builder.Finish())`
+	// 的路径不经过 `TypeInfoBuilder::Register<T>()`（那里才会立刻解析 baseTypeName）。
+	// 托管脚本类型正是这条路径（`ScriptBridge::registerManagedTypes`）：漏解析时
+	// `baseType` 永久为空，而 Editor「Add Component」菜单（`isComponentDerived`）与
+	// ComponentRef 可赋值性检查（`isAssignable`）都沿 `baseType` 链找 `"Component"`
+	// → 脚本类型静默地从菜单里消失（真机 E2E 后补修）。注册时统一解析一次，与
+	// `TypeInfoBuilder::Register<T>()` 第 388 行同语义；解析不到就留待 `ResolveBases()`。
+	if (!info.baseType && !info.baseTypeName.empty()) {
+		if (const TypeInfo* resolved = getType(info.baseTypeName)) {
+			info.baseType = resolved;
+		}
+	}
+
 	// ── 2) 已存在同 qualifiedName：就地更新，**保留原 typeId** ──
 	// 热重载（插件重编 / 编辑器重载脚本）会重复注册同名类型。保留原 ID 是
 	// 关键：已加载场景里组件的身份键（typeId）不能因为一次重载就失效。

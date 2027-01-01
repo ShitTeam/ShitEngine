@@ -45,6 +45,10 @@ namespace ShitEngine
         /// <remarks>对应 C++ <c>Component::getTypeId()</c>。</remarks>
         public uint TypeId => IsValid ? ScriptHost.World.GetComponentTypeId(Uuid) : 0u;
 
+        /// <summary>组件类型名（裸名，如 "SpriteRenderer" / 脚本类名）。</summary>
+        public string TypeName =>
+            IsValid ? ScriptHost.World.GetComponentTypeName(Uuid) : "";
+
         /// <summary>组件当前是否有效（对象仍在、组件未被移除）。</summary>
         public bool IsValid => Uuid != 0 && ScriptHost.World.GetComponentOwner(Uuid) != 0;
 
@@ -70,6 +74,65 @@ namespace ShitEngine
         {
             return Owner.GetComponent<T>();
         }
+
+        protected string ReadFieldJson(string fieldName) =>
+            IsValid ? ScriptHost.World.GetFieldJson(Uuid, fieldName) : "";
+
+        protected bool WriteFieldJson(string fieldName, string json) =>
+            IsValid && ScriptHost.World.SetFieldJson(Uuid, fieldName, json);
+
+        protected string ReadPropertyJson(string propertyName) =>
+            IsValid ? ScriptHost.World.GetPropertyJson(Uuid, propertyName) : "";
+
+        protected bool WritePropertyJson(string propertyName, string json) =>
+            IsValid && ScriptHost.World.SetPropertyJson(Uuid, propertyName, json);
+
+        protected float GetFieldFloat(string name, float fallback = 0.0f) =>
+            FieldIo.ReadFloat(ReadFieldJson(name), fallback);
+
+        protected void SetFieldFloat(string name, float value) =>
+            WriteFieldJson(name, FieldIo.FormatFloat(value));
+
+        protected int GetFieldInt(string name, int fallback = 0) =>
+            FieldIo.ReadInt(ReadFieldJson(name), fallback);
+
+        protected void SetFieldInt(string name, int value) =>
+            WriteFieldJson(name, FieldIo.FormatInt(value));
+
+        protected bool GetFieldBool(string name, bool fallback = false) =>
+            FieldIo.ReadBool(ReadFieldJson(name), fallback);
+
+        protected void SetFieldBool(string name, bool value) =>
+            WriteFieldJson(name, FieldIo.FormatBool(value));
+
+        protected string GetFieldString(string name) => FieldIo.ReadString(ReadFieldJson(name));
+
+        protected void SetFieldString(string name, string value) =>
+            WriteFieldJson(name, FieldIo.FormatString(value));
+
+        protected Vector2 GetFieldVector2(string name, Vector2 fallback = default) =>
+            FieldIo.ReadVector2(ReadFieldJson(name), fallback);
+
+        protected void SetFieldVector2(string name, Vector2 value) =>
+            WriteFieldJson(name, FieldIo.FormatVector2(value));
+
+        protected Color GetFieldColor(string name, Color fallback = default) =>
+            FieldIo.ReadColor(ReadFieldJson(name), fallback);
+
+        protected void SetFieldColor(string name, Color value) =>
+            WriteFieldJson(name, FieldIo.FormatColor(value));
+
+        protected Rect GetFieldRect(string name, Rect fallback = default) =>
+            FieldIo.ReadRect(ReadFieldJson(name), fallback);
+
+        protected void SetFieldRect(string name, Rect value) =>
+            WriteFieldJson(name, FieldIo.FormatRect(value));
+
+        protected float GetPropertyFloat(string name, float fallback = 0.0f) =>
+            FieldIo.ReadFloat(ReadPropertyJson(name), fallback);
+
+        protected void SetPropertyFloat(string name, float value) =>
+            WritePropertyJson(name, FieldIo.FormatFloat(value));
 
         /// <summary>调试输出。</summary>
         public override string ToString() =>

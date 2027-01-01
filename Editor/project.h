@@ -121,6 +121,16 @@ public:
 
     bool hasScripts() const;   ///< Scripts/CMakeLists.txt 或 Scripts/<Name>Scripts.csproj 是否存在
 
+    /**
+     * @brief 在 C# 脚本工程中新建一个脚本文件（编辑器资源面板「新建 C# 脚本…」用）
+     *
+     * 校验类名（合法标识符 + 非关键字）与全 Scripts/ 目录下的同名类，渲染
+     * `:/templates/scripts/Script.cs.in` 并落盘到 `baseDir`（若它在 Scripts/ 内）
+     * 或 `Scripts/src/`。失败原因写进 `error()`。
+     */
+    bool createCSharpScript(const QString &baseDir, const QString &scriptName,
+                            QString *createdPath = nullptr);
+
     // ---- 输入映射（config.json 的 inputMappings 段，与引擎 settings.json 同构）----
     /// 输入映射配置；项目未配置时返回空对象
     nlohmann::json inputMappings() const;

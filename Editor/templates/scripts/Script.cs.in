@@ -1,0 +1,39 @@
+using ShitEngine;
+
+namespace {{NAMESPACE}}
+{
+    /// <summary>
+    /// {{CLASS_NAME}} — 新建 C# 脚本的起始模板。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 生命周期钩子与 C++ <c>Behavior</c> 一一对应（只改大小写）：
+    /// <c>OnCreate → OnAttach → OnStart → OnFixedUpdate / OnUpdate → OnDetach → OnDestroy</c>。
+    /// </para>
+    /// <para>
+    /// 字段可见性是 <b>opt-in</b> 的：只有标了 <c>[Export]</c> 的成员才会出现在检查器里
+    /// 并随 <c>.scene</c> 落盘；私有状态不需要标注。
+    /// </para>
+    /// <para>
+    /// 改完脚本后按 <c>Ctrl+B</c> 构建并热重载；新脚本类会自动出现在
+    /// 「Add Component」菜单里，可直接挂到场景对象上。
+    /// </para>
+    /// </remarks>
+    [ScriptComponent(DisplayName = "{{CLASS_NAME}}")]
+    public sealed class {{CLASS_NAME}} : ScriptBehaviour
+    {
+        /// <summary>示例导出字段：在检查器里可见并随 .scene 落盘。</summary>
+        [Export(DisplayName = "速度", Min = 0f, Max = 1000f, Step = 10f, Unit = "px/s")]
+        public float Speed { get; set; } = 100.0f;
+
+        /// <inheritdoc />
+        public override void OnStart()
+        {
+        }
+
+        /// <inheritdoc />
+        public override void OnUpdate()
+        {
+        }
+    }
+}

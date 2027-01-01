@@ -12,7 +12,7 @@ class SceneTreeModel;
 namespace Shit { class Scene; class GameObject; struct TypeInfo; }
 
 /// 左侧场景树：列出当前场景的 GameObject 层级，选中联动属性检查器。
-/// 右键菜单：新建对象 / 删除对象。
+/// 右键菜单：新建对象 / 添加组件 / 删除对象。
 class SceneTree : public QWidget
 {
     Q_OBJECT
@@ -57,6 +57,7 @@ private:
     enum class CreateKind { Empty, Sprite, Camera, Canvas, Text };
     void createObject();               ///< 新建空对象（"新建 → 空对象"）
     void createObjectOfKind(CreateKind kind);  ///< 新建模板对象（精灵/相机/Canvas/文本）
+    void addComponent(const Shit::TypeInfo *type, Shit::GameObject *target);
     void deleteObject();
 
     QTreeView *m_view;

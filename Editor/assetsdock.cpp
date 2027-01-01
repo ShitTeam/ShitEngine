@@ -321,6 +321,8 @@ void AssetsDock::onGridDoubleClicked(const QModelIndex &index)
         emit animOpenRequested(path);
     else if (ext == QStringLiteral("sprite"))
         emit spriteFileRequested(path);
+    else if (ext == QStringLiteral("cs"))
+        emit scriptOpenRequested(path);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -331,6 +333,27 @@ QString AssetsDock::currentDir() const
 {
     const QModelIndex srcRoot = m_assetFilter->mapToSource(m_gridView->rootIndex());
     return srcRoot.isValid() ? m_model->filePath(srcRoot) : m_model->rootPath();
+}
+
+bool AssetsDock::isCSharpScriptProject() const
+{
+    if (m_projectDir.isEmpty()) return false;
+    const QDir scripts(m_projectDir + "/Scripts");
+    return !scripts.entryList({ QStringLiteral("*.csproj") }, QDir::Files).isEmpty();
+}
+
+void AssetsDock::revealAndRefresh(const QString &filePath)
+{
+    refreshAll();
+    if (filePath.isEmpty()) return;
+    const QModelIndex src = m_model->index(filePath);
+    if (!src.isValid()) return;
+    navigateTo(QFileInfo(filePath).absolutePath());
+    const QModelIndex proxy = m_assetFilter->mapFromSource(src);
+    if (proxy.isValid()) {
+        m_gridView->setCurrentIndex(proxy);
+        m_gridView->scrollTo(proxy);
+    }
 }
 
 void AssetsDock::refreshAll()
@@ -355,6 +378,11 @@ void AssetsDock::showTreeContextMenu(const QPoint &pos)
 
     auto *menu = new QMenu(this);
     menu->addAction(tr("刷新"), this, [this] { refreshAll(); });
+    if (isCSharpScriptProject()) {
+        menu->addAction(tr("新建 C# 脚本…"), this, [this, base] {
+            emit newCSharpScriptRequested(base);
+        });
+    }
     menu->addAction(tr("新建文件夹…"), this, [this, base] {
         bool ok = false;
         const QString name = QInputDialog::getText(this, tr("新建文件夹"),
@@ -382,6 +410,12 @@ void AssetsDock::showGridContextMenu(const QPoint &pos)
 
     auto *menu = new QMenu(this);
     menu->addAction(tr("刷新"), this, [this] { refreshAll(); });
+    if (isCSharpScriptProject()) {
+        const QString targetDir = isDir ? m_model->filePath(src) : currentDir();
+        menu->addAction(tr("新建 C# 脚本…"), this, [this, targetDir] {
+            emit newCSharpScriptRequested(targetDir);
+        });
+    }
     menu->addAction(tr("新建文件夹…"), this, [this] {
         bool ok = false;
         const QString name = QInputDialog::getText(this, tr("新建文件夹"),
@@ -403,8 +437,15 @@ void AssetsDock::showGridContextMenu(const QPoint &pos)
         menu->addAction(tr("重命名…"), this, [this, src] { renameItem(src); });
         menu->addAction(tr("删除"), this, [this, src] { deleteItem(src); });
 
-        // 图片文件 → "定义为精灵表…"（生成 .sprite 元数据）
         const QString path = m_model->filePath(src);
+        // C# 脚本 → 用项目设置的 IDE 打开
+        if (QFileInfo(path).suffix().compare(QStringLiteral("cs"), Qt::CaseInsensitive) == 0) {
+            menu->addSeparator();
+            menu->addAction(tr("打开脚本（IDE）"), this, [this, path] {
+                emit scriptOpenRequested(path);
+            });
+        }
+        // 图片文件 → "定义为精灵表…"（生成 .sprite 元数据）
         if (isImageAsset(path)) {
             menu->addSeparator();
             menu->addAction(tr("定义为精灵表…"), this, [this, path] {

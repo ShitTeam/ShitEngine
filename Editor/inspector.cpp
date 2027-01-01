@@ -285,8 +285,10 @@ void Inspector::setGameObject(Shit::GameObject *object)
         if (!component) return;
 
         const Shit::TypeInfo *typeInfo = component->getTypeInfo();
-        if (!typeInfo || typeInfo->fields.empty())
+        if (!typeInfo)
             return; // 无反射元数据（如编辑器自定义 Behavior），跳过
+        // 注意：不能因为 fields 为空就跳过——C# 脚本可以没有 [Export] 成员，
+        // 它仍然是真实组件，必须显示标题栏/移除按钮（否则挂上去后在检查器里看不见）。
 
         ++m_componentCount;
         // 记录本组件渲染的表单行区间 + 搜索键（P34：按区间整块过滤）
@@ -295,8 +297,9 @@ void Inspector::setGameObject(Shit::GameObject *object)
         // 组件头可拖拽（携带自身 uuid + 类型名，供引用字段拖入）
         QList<std::pair<quint64, QString>> refs;
         refs.append({ component->getUuid(), QString::fromStdString(typeInfo->name) });
-        auto *title = new ComponentHeaderLabel(QString::fromStdString(typeInfo->name),
+        auto *title = new ComponentHeaderLabel(typeDisplayName(typeInfo),
                                                encodeComponentRefs(refs), m_content);
+        title->setToolTip(QString::fromStdString(typeInfo->qualifiedName));
 
         // Unity 风格：组件头右侧「✕ 移除组件」（Transform 是引擎基础设施，不显示按钮）
         auto *row = new QWidget(m_content);

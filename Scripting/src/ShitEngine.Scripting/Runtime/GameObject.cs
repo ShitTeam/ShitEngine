@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ShitEngine.Runtime;
 
 namespace ShitEngine
@@ -39,6 +40,28 @@ namespace ShitEngine
         {
             Handle = handle;
         }
+
+        /// <summary>取父对象；根对象或对象无效时返回 <see cref="None"/>。</summary>
+        public GameObject Parent
+        {
+            get
+            {
+                if (!IsValid) return None;
+                ulong parent = ScriptHost.World.GetParent(Handle);
+                return parent == 0 ? None : new GameObject(parent);
+            }
+        }
+
+        /// <summary>设置父对象（<see langword="null"/> / <see cref="None"/> = 解除父子关系）。</summary>
+        public void SetParent(GameObject? parent)
+        {
+            if (!IsValid) return;
+            ScriptHost.World.SetParent(Handle, parent is null ? 0 : parent.Handle);
+        }
+
+        /// <summary>子对象列表（快照，添加顺序）。</summary>
+        public IReadOnlyList<GameObject> Children =>
+            IsValid ? ScriptHost.World.GetChildren(Handle) : Array.Empty<GameObject>();
 
         /// <summary>对象是否仍然有效（未被销毁）。</summary>
         public bool IsValid => Handle != 0 && ScriptHost.World.IsAlive(Handle);
@@ -148,6 +171,11 @@ namespace ShitEngine
 
         /// <summary>添加组件并返回句柄；已存在同类型时返回已有的；失败返回 <see langword="null"/>。</summary>
         /// <typeparam name="T">组件包装类型。</typeparam>
+        /// <remarks>
+        /// <b>每类型一组件（硬约束）</b>：每个对象每种组件类型至多一个实例，脚本类也算一种类型。
+        /// 已持有时返回的句柄与首次添加得到的是同一个（不新建、不替换、不重置字段）；
+        /// 要两份同类脚本请建两个对象，或拆成两个脚本类。
+        /// </remarks>
         public T? AddComponent<T>()
             where T : Component, new()
         {

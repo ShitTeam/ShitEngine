@@ -23,6 +23,12 @@ namespace ShitEngine
     /// <c>"MyGame::Player"</c> 的分层一一对应。重命名迁移靠稳定的
     /// <c>typeId</c>（由 <c>TypeRegistry</c> 分配），不靠字符串，所以类改名不会丢数据。
     /// </para>
+    /// <para>
+    /// <b>每类型一组件（硬约束）</b>：每个脚本类是独立的组件类型，同一对象上至多挂一份。
+    /// 已持有该类型时 <c>AddComponent&lt;T&gt;()</c> 返回已有实例而不新建；要两份同类行为
+    /// 请建两个对象，或拆成两个脚本类。引擎不提供「同类型多实例」开关——这里曾经有过的
+    /// <c>AllowMultiple</c> 从未被引擎实现，已删除以免造成"设了就能挂多份"的误解。
+    /// </para>
     /// </remarks>
     [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
     public sealed class ScriptComponentAttribute : Attribute
@@ -36,11 +42,5 @@ namespace ShitEngine
         /// 组件分组（编辑器菜单里的分类）。为空表示归到默认分组。
         /// </summary>
         public string Category { get; set; } = "";
-
-        /// <summary>
-        /// 是否允许同一对象上挂多个本类型实例。默认为 <see langword="false"/>，
-        /// 与 C++ 侧 <c>GameObject::addComponent&lt;T&gt;()</c> 的「每种组件只有一个实例」一致。
-        /// </summary>
-        public bool AllowMultiple { get; set; }
     }
 }

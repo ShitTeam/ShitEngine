@@ -229,6 +229,10 @@ struct TypeInfo {
     std::string  qualifiedName;
 
     std::string  name;
+    /// @brief 显示名（脚本宿主 `[ScriptComponent(DisplayName=...)]`；空 = 用 `name`）
+    std::string  displayName;
+    /// @brief 组件分类（脚本宿主 `[ScriptComponent(Category=...)]`；空 = 默认分组）
+    std::string  category;
     size_t       size = 0;
     const TypeInfo* baseType = nullptr;
     std::string  baseTypeName;      ///< 基类类型名（用于延迟解析，消除 SIOF）

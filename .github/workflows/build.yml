@@ -122,6 +122,11 @@ jobs:
       - name: Build ShitEngine.Scripting (zero-warning gate)
         run: dotnet build Scripting/src/ShitEngine.Scripting/ShitEngine.Scripting.csproj -c Release --nologo
 
+      # 宿主工程也要在所有平台能编过：它带 AllowUnsafeBlocks 与 NativeAbi 布局，
+      # Windows 的四平台 CMake 构建只在宿主 target 存在时才编。这里补一道纯托管编译。
+      - name: Build ShitScriptHost.Managed (host compiles cross-platform)
+        run: dotnet build Scripting/src/ShitScriptHost.Managed/ShitScriptHost.Managed.csproj -c Release --nologo
+
       # 跨语言契约测试：C++ 侧 FieldKind / AssetType / KeyCode 的数值镜像。
       # 这些数值是二进制契约，C++ 加一项而托管侧忘了改时，编译期毫无错误可言，
       # 只能靠这里逐个写死数字的断言拦住"静默串类型"。
@@ -183,6 +188,20 @@ jobs:
       - name: Deploy Qt DLLs to SDK
         run: windeployqt --dir sdk/bin sdk/bin/Editor.exe
 
+      - name: Verify C# host files in SDK
+        run: |
+          $need = @(
+            "sdk/bin/ShitScriptHost.dll",
+            "sdk/bin/ShitScriptHost.Managed.dll",
+            "sdk/bin/ShitScriptHost.Managed.runtimeconfig.json",
+            "sdk/bin/ShitScriptHost.Managed.deps.json",
+            "sdk/bin/nethost.dll",
+            "sdk/lib/dotnet/ShitEngine.Scripting.dll"
+          )
+          foreach ($f in $need) {
+            if (-not (Test-Path $f)) { throw "SDK 缺少 C# 必备文件：$f" }
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: ShitEngine-Windows-x64
@@ -216,6 +235,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 与 MSVC job 一致：Windows 发布包都应带 C# 脚本宿主与 SDK。
+      # MSYS2 环境里的 find_program(dotnet) 依赖 setup-dotnet 注入 PATH。
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -228,11 +254,17 @@ jobs:
 
       - name: Configure CMake
         run: |
+          # setup-msys2 默认不会把 Windows 的 .NET 安装目录带进 PATH，
+          # 显式补上并把解释器路径钉进 CMake 缓存，保证宿主 target 被创建。
+          export PATH="$PATH:/c/Program Files/dotnet"
+          DOTNET_BIN="$(cygpath -m "$(command -v dotnet)")"
+          echo "dotnet = $DOTNET_BIN"
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DBUILD_TOOLS=OFF \
             -DBUILD_EDITOR=ON \
-            -DBUILD_RUNTIME=ON
+            -DBUILD_RUNTIME=ON \
+            -DDOTNET_EXECUTABLE="$DOTNET_BIN"
 
       - name: Build
         run: cmake --build build --parallel
@@ -245,6 +277,21 @@ jobs:
 
       - name: Deploy Qt DLLs to SDK
         run: windeployqt --dir sdk/bin sdk/bin/Editor.exe
+
+      - name: Verify C# host files in SDK
+        shell: pwsh
+        run: |
+          $need = @(
+            "sdk/bin/ShitScriptHost.dll",
+            "sdk/bin/ShitScriptHost.Managed.dll",
+            "sdk/bin/ShitScriptHost.Managed.runtimeconfig.json",
+            "sdk/bin/ShitScriptHost.Managed.deps.json",
+            "sdk/bin/nethost.dll",
+            "sdk/lib/dotnet/ShitEngine.Scripting.dll"
+          )
+          foreach ($f in $need) {
+            if (-not (Test-Path $f)) { throw "SDK 缺少 C# 必备文件：$f" }
+          }
 
       - uses: actions/upload-artifact@v4
         with:

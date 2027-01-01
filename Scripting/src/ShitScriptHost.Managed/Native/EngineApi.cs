@@ -109,6 +109,15 @@ namespace ShitEngine.Hosting
         internal delegate int  ResourceStringFn(IntPtr buffer, uint capacity);
         internal delegate int  ResourceResolveFn(IntPtr utf8, IntPtr buffer, uint capacity);
 
+        internal delegate int    ComponentJsonGetFn(ulong self, IntPtr utf8Name, IntPtr buffer, uint capacity);
+        internal delegate int    ComponentJsonSetFn(ulong self, IntPtr utf8Name, IntPtr utf8Json);
+        internal delegate ulong  SceneInstantiatePrefabFn(IntPtr utf8Path, IntPtr utf8Name);
+        internal delegate void   ComponentNameFloatFn(ulong self, IntPtr utf8Name, float value);
+        internal delegate void   ComponentNameBoolFn(ulong self, IntPtr utf8Name, int value);
+        internal delegate void   ComponentNameVoidFn(ulong self, IntPtr utf8Name);
+        internal delegate int    ComponentNameIntFn(ulong self, IntPtr utf8Name);
+        internal delegate NativeVector2 ComponentTransformVectorFn(ulong self, NativeVector2 value);
+
         // ── 转换后的委托实例（只在 Create 里赋值一次）──
 
         internal LogWriteFn? Log_Write;
@@ -212,6 +221,31 @@ namespace ShitEngine.Hosting
         internal ComponentSetStringFn? Resource_SetAssetRoot;
         internal ResourceStringFn? Resource_GetAssetRoot;
         internal ResourceResolveFn? Resource_ResolvePath;
+
+        internal ComponentJsonGetFn? Component_GetFieldJson;
+        internal ComponentJsonSetFn? Component_SetFieldJson;
+        internal ComponentJsonGetFn? Component_GetPropertyJson;
+        internal ComponentJsonSetFn? Component_SetPropertyJson;
+
+        internal SceneInstantiatePrefabFn? Scene_InstantiatePrefab;
+
+        internal ComponentNameFloatFn? Animator_SetFloat;
+        internal ComponentNameBoolFn? Animator_SetBool;
+        internal ComponentNameVoidFn? Animator_SetTrigger;
+        internal ComponentIntFn? Animator_GetStateCount;
+        internal ComponentIntFn? Animator_GetCurrentStateIndex;
+        internal ComponentStringOutFn? Animator_GetCurrentStateName;
+        internal ComponentSetIntFn? Animator_SetCurrentState;
+
+        internal ComponentNameIntFn? Animation_Play;
+        internal ComponentVoidFn? Animation_Stop;
+        internal ComponentVoidFn? Animation_Pause;
+        internal ComponentVoidFn? Animation_Resume;
+        internal ComponentBoolFn? Animation_IsPlaying;
+        internal ComponentStringOutFn? Animation_GetCurrentName;
+
+        internal ComponentTransformVectorFn? Camera_WorldToScreen;
+        internal ComponentTransformVectorFn? Camera_ScreenToWorld;
 
         /// <summary>引擎报告的 ABI 版本（诊断用）。</summary>
         internal uint AbiVersion { get; private set; }
@@ -346,6 +380,31 @@ namespace ShitEngine.Hosting
             api.Resource_SetAssetRoot = Conv<ComponentSetStringFn>(raw.Resource_SetAssetRoot, ref index, available);
             api.Resource_GetAssetRoot = Conv<ResourceStringFn>(raw.Resource_GetAssetRoot, ref index, available);
             api.Resource_ResolvePath = Conv<ResourceResolveFn>(raw.Resource_ResolvePath, ref index, available);
+
+            api.Component_GetFieldJson = Conv<ComponentJsonGetFn>(raw.Component_GetFieldJson, ref index, available);
+            api.Component_SetFieldJson = Conv<ComponentJsonSetFn>(raw.Component_SetFieldJson, ref index, available);
+            api.Component_GetPropertyJson = Conv<ComponentJsonGetFn>(raw.Component_GetPropertyJson, ref index, available);
+            api.Component_SetPropertyJson = Conv<ComponentJsonSetFn>(raw.Component_SetPropertyJson, ref index, available);
+
+            api.Scene_InstantiatePrefab = Conv<SceneInstantiatePrefabFn>(raw.Scene_InstantiatePrefab, ref index, available);
+
+            api.Animator_SetFloat = Conv<ComponentNameFloatFn>(raw.Animator_SetFloat, ref index, available);
+            api.Animator_SetBool = Conv<ComponentNameBoolFn>(raw.Animator_SetBool, ref index, available);
+            api.Animator_SetTrigger = Conv<ComponentNameVoidFn>(raw.Animator_SetTrigger, ref index, available);
+            api.Animator_GetStateCount = Conv<ComponentIntFn>(raw.Animator_GetStateCount, ref index, available);
+            api.Animator_GetCurrentStateIndex = Conv<ComponentIntFn>(raw.Animator_GetCurrentStateIndex, ref index, available);
+            api.Animator_GetCurrentStateName = Conv<ComponentStringOutFn>(raw.Animator_GetCurrentStateName, ref index, available);
+            api.Animator_SetCurrentState = Conv<ComponentSetIntFn>(raw.Animator_SetCurrentState, ref index, available);
+
+            api.Animation_Play = Conv<ComponentNameIntFn>(raw.Animation_Play, ref index, available);
+            api.Animation_Stop = Conv<ComponentVoidFn>(raw.Animation_Stop, ref index, available);
+            api.Animation_Pause = Conv<ComponentVoidFn>(raw.Animation_Pause, ref index, available);
+            api.Animation_Resume = Conv<ComponentVoidFn>(raw.Animation_Resume, ref index, available);
+            api.Animation_IsPlaying = Conv<ComponentBoolFn>(raw.Animation_IsPlaying, ref index, available);
+            api.Animation_GetCurrentName = Conv<ComponentStringOutFn>(raw.Animation_GetCurrentName, ref index, available);
+
+            api.Camera_WorldToScreen = Conv<ComponentTransformVectorFn>(raw.Camera_WorldToScreen, ref index, available);
+            api.Camera_ScreenToWorld = Conv<ComponentTransformVectorFn>(raw.Camera_ScreenToWorld, ref index, available);
 
             return api;
         }

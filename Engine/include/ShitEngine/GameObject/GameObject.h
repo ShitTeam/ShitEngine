@@ -34,6 +34,29 @@ namespace Shit {
 	 * @brief 游戏物体类
 	 *
 	 * 构造函数私有，只能通过 Scene::createGameObject 或 Scene::instantiate 创建。
+	 *
+	 * ## 硬约束：每类型一组件（已拍板的设计决策）
+	 *
+	 * **同一个 GameObject 上，每种组件类型至多存在一个实例**，容器键是
+	 * 稳定 `typeId`（`unordered_map<typeId, unique_ptr<Component>>`）。
+	 * 这对原生组件与托管脚本一视同仁：**一个脚本类也是组件类型**，同一
+	 * 对象不能挂两份同类脚本——需要两份就建两个对象，或拆成两个脚本类。
+	 * 这是刻意选定的约束，不是"还没实现多实例"的遗留；不要顺手改成多实例。
+	 *
+	 * 各入口的一致语义（由 `Tests/test_component_uniqueness.cpp` 钉住）：
+	 *   - `addComponent<T>()`：已持有同类型时不构造第二个，返回已有实例。
+	 *   - `addComponentInstance()`：已持有同类型时**丢弃并销毁传入实例**，
+	 *     返回已有实例（已有的字段/生命周期不受影响）。
+	 *   - `getComponent<T>()`：每个键只有一个答案，没有"第 N 个"重载。
+	 *   - `.scene` / `.prefab`：同类型重复条目在载入时**合并到已有实例**
+	 *     （后一条目的字段覆盖前一条），不会产生第二个实例。
+	 *   - C# `GameObject.AddComponent<T>()`：走 C ABI，同样返回已有实例；
+	 *     SDK 不提供多实例开关。
+	 *   - 编辑器「Add Component」菜单：已持有的类型置灰并标「（已有）」。
+	 *
+	 * 若将来真要支持同类多实例，改的不是某一处 if：容器键（typeId + 实例
+	 * 序号）、`getComponent` 家族、C ABI、检查器菜单与 `.scene` 格式都要动。
+	 * 决策记录见 `ARCHITECTURE_ROADMAP.md` §5「D6 · 每类型一组件」。
 	 */
 	class SHIT_API GameObject final {
 		friend class Scene;
@@ -148,7 +171,10 @@ namespace Shit {
 		/**
 		 * @brief 动态添加组件实例（Prefab 实例化等反射场景用，所有权转移给 GameObject）
 		 * @param component 已通过反射工厂创建的组件实例
-		 * @return 添加后的组件指针（若已存在同类型，则丢弃传入实例并返回已有的）
+		 * @return 添加后的组件指针（若已存在同类型，则**丢弃并销毁传入实例**、
+		 *         返回已有的——传入实例的 onCreate/onAttach 不会被调用）
+		 *
+		 * 约束：每个 GameObject 每种组件类型至多一个实例（见类注释）。
 		 */
 		Component* addComponentInstance(Component* component);
 
@@ -157,7 +183,10 @@ namespace Shit {
 		 * @tparam T 组件类型（须继承 Component）
 		 * @tparam Args 构造参数类型
 		 * @param args 传递给组件构造函数
-		 * @return 组件指针（若已存在则返回已有的）
+		 * @return 组件指针（若已存在同类型则**不构造第二个**，直接返回已有实例；
+		 *         `args` 被忽略）
+		 *
+		 * 约束：每个 GameObject 每种组件类型至多一个实例（见类注释）。
 		 */
 		template <typename T, typename... Args>
 		T* addComponent(Args&&... args) {
@@ -223,6 +252,8 @@ new_component_ptr->onCreate(); // onCreate：轻量初始化
 		 * @brief 获取组件
 		 * @tparam T 组件类型
 		 * @return 组件裸指针
+		 *
+		 * 每个类型至多一个实例，因此没有"取第 N 个"的重载（见类注释）。
 		 */
 		template <typename T>
 		T* getComponent() {

@@ -1,8 +1,11 @@
 #include "project.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
+#include <QSet>
 #include <QTextStream>
 
 namespace {
@@ -45,6 +48,48 @@ bool ensureDirs(const QStringList &dirs)
 }
 
 constexpr int kProjectConfigVersion = 1;
+
+/// C# 保留关键字（不能直接作类名；生成脚本时统一拒绝）
+const QSet<QString> &csharpKeywords()
+{
+    static const QSet<QString> kKeywords = {
+        "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char",
+        "checked", "class", "const", "continue", "decimal", "default", "delegate",
+        "do", "double", "else", "enum", "event", "explicit", "extern", "false",
+        "finally", "fixed", "float", "for", "foreach", "goto", "if", "implicit",
+        "in", "int", "interface", "internal", "is", "lock", "long", "namespace",
+        "new", "null", "object", "operator", "out", "override", "params", "private",
+        "protected", "public", "readonly", "ref", "return", "sbyte", "sealed",
+        "short", "sizeof", "stackalloc", "static", "string", "struct", "switch",
+        "this", "throw", "true", "try", "typeof", "uint", "ulong", "unchecked",
+        "unsafe", "ushort", "using", "virtual", "void", "volatile", "while",
+    };
+    return kKeywords;
+}
+
+bool isCSharpIdentifier(const QString &name)
+{
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+    return re.match(name).hasMatch() && !csharpKeywords().contains(name);
+}
+
+/// 把项目名转成可用作 namespace 的标识符（空格/连字符等非法字符替换为 '_'）
+QString sanitizeCSharpNamespace(const QString &raw)
+{
+    QString out;
+    out.reserve(raw.size());
+    for (const QChar c : raw) {
+        if (c.isLetterOrNumber() || c == '_')
+            out.append(c);
+        else
+            out.append('_');
+    }
+    if (out.isEmpty())
+        out = QStringLiteral("Game");
+    if (out.front().isDigit() || csharpKeywords().contains(out))
+        out.prepend('_');
+    return out;
+}
 
 } // namespace
 
@@ -236,6 +281,91 @@ bool Project::createCSharpScriptProject(const QString &projectName)
         setError(QStringLiteral("无法生成 C# 脚本工程模板文件"));
         return false;
     }
+    return true;
+}
+
+bool Project::createCSharpScript(const QString &baseDir, const QString &scriptName,
+                                 QString *createdPath)
+{
+    if (!m_valid) {
+        setError(QStringLiteral("没有打开项目"));
+        return false;
+    }
+
+    // 目标工程必须是 C# 脚本工程（SDK 风格 .csproj 才会把 Scripts/ 下的 .cs 收进来）
+    const QString csproj = scriptsDir() + "/" + scriptTargetName(name()) + ".csproj";
+    if (!QFileInfo::exists(csproj)) {
+        setError(QStringLiteral("当前项目不是 C# 脚本工程（缺少 %1）。\n"
+                                "请在「新建项目」时选择 C# 脚本语言并生成脚本工程。")
+                     .arg(csproj));
+        return false;
+    }
+
+    QString className = scriptName.trimmed();
+    if (className.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive))
+        className.chop(3);
+    if (!isCSharpIdentifier(className)) {
+        setError(QStringLiteral("脚本名无效：%1\n"
+                                "类名只能包含字母、数字、下划线，首字符不能是数字，且不能是 C# 关键字。")
+                     .arg(scriptName));
+        return false;
+    }
+
+    // 落盘目录：在 Scripts/ 内则尊重用户选中的目录，否则回落到 Scripts/src
+    const QString scriptsRoot = QDir::cleanPath(scriptsDir());
+    QString targetDir;
+    if (!baseDir.trimmed().isEmpty()) {
+        const QString candidate = QDir::cleanPath(baseDir);
+        const QString rel = QDir(scriptsRoot).relativeFilePath(candidate);
+        if (rel == QStringLiteral(".") || (!rel.startsWith(QStringLiteral(".."))
+                                           && !QDir::isAbsolutePath(rel))) {
+            targetDir = candidate;
+        }
+    }
+    if (targetDir.isEmpty())
+        targetDir = scriptsRoot + "/src";
+    if (!QDir().mkpath(targetDir)) {
+        setError(QStringLiteral("无法创建脚本目录：%1").arg(targetDir));
+        return false;
+    }
+
+    // 同名文件 / 同名类都拒绝：C# 不允许同一程序集里出现两个同名类，
+    // 只查目标目录会漏掉「另一个子目录里已有同名类」这种编译期错误。
+    const QString targetPath = QDir(targetDir).filePath(className + ".cs");
+    if (QFileInfo::exists(targetPath)) {
+        setError(QStringLiteral("脚本文件已存在：%1").arg(targetPath));
+        return false;
+    }
+    const QRegularExpression classRe(
+        QStringLiteral("\\bclass\\s+%1\\b").arg(QRegularExpression::escape(className)));
+    QDirIterator it(scriptsRoot, { QStringLiteral("*.cs") }, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString existing = it.next();
+        QFile f(existing);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        const QString content = QString::fromUtf8(f.readAll());
+        if (classRe.match(content).hasMatch()) {
+            setError(QStringLiteral("脚本目录中已存在同名类 %1：%2").arg(className, existing));
+            return false;
+        }
+    }
+
+    const QString templateText = readText(QStringLiteral(":/templates/scripts/Script.cs.in"));
+    if (templateText.isEmpty()) {
+        setError(QStringLiteral("无法读取 C# 脚本模板资源"));
+        return false;
+    }
+    const QString content = renderTemplate(templateText, {
+        { "CLASS_NAME", className },
+        { "NAMESPACE", sanitizeCSharpNamespace(name()) },
+    });
+    if (!writeFile(targetPath, content)) {
+        setError(QStringLiteral("写入脚本文件失败：%1").arg(targetPath));
+        return false;
+    }
+    if (createdPath)
+        *createdPath = QDir::cleanPath(targetPath);
     return true;
 }
 

@@ -1,5 +1,6 @@
 #include "scenetree.h"
 
+#include "componentmenu.h"
 #include "scenetreemodel.h"
 
 #include <ShitEngine.h>
@@ -200,6 +201,12 @@ void SceneTree::contextMenuEvent(QContextMenuEvent *event)
     if (target) {
         const int multiCount = m_view->selectionModel()->selectedRows().size();
         menu->addSeparator();
+        // 添加组件（与检查器底部 Add Component 共用同一菜单；C# 脚本类型在
+        // Ctrl+B 构建并注册进 TypeRegistry 后同样出现在这里）
+        if (multiCount <= 1) {
+            menu->addMenu(buildAddComponentMenu(this, target,
+                [this, target](const Shit::TypeInfo *ti) { addComponent(ti, target); }));
+        }
         auto *delAction = menu->addAction(multiCount > 1
             ? tr("删除对象 (%1)").arg(multiCount) : tr("删除对象"));
         connect(delAction, &QAction::triggered, this, &SceneTree::deleteObject);
@@ -275,6 +282,19 @@ void SceneTree::createObjectOfKind(CreateKind kind)
     m_model->setScene(m_scene);
     selectObject(go);
     emit sceneEdited();
+}
+
+void SceneTree::addComponent(const Shit::TypeInfo *type, Shit::GameObject *target)
+{
+    if (!type || !target) return;
+    // 先建实例再开撤销事务（失败时不留下一个没提交的 begin）
+    void *raw = type->Create();   // 反射工厂堆分配（菜单已过滤无工厂/抽象类型）
+    if (!raw) return;
+    auto *comp = static_cast<Shit::Component *>(raw);
+    emit sceneActionStarted();    // 撤销 begin（须在修改前）
+    target->addComponentInstance(comp);
+    emit objectSelected(target);  // 刷新检查器显示新组件
+    emit sceneEdited();           // 撤销提交 + 会话 dirty
 }
 
 void SceneTree::deleteObject()

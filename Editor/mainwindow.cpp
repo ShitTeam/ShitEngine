@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLineEdit>
@@ -247,6 +248,12 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_sceneViewport, &Viewport::spriteFrameDropped, this,
             &MainWindow::onViewportSpriteFrameDropped);
     connect(m_assets, &AssetsDock::prefabOpenRequested, this, &MainWindow::onPrefabOpenRequested);
+    // 双击 .cs / 右键「打开脚本（IDE）」→ 用项目设置里配置的 IDE 打开该文件
+    connect(m_assets, &AssetsDock::scriptOpenRequested, this,
+            &MainWindow::onCSharpScriptOpenRequested);
+    // 资源面板右键「新建 C# 脚本…」→ 输入类名并落盘到 Scripts/ 下
+    connect(m_assets, &AssetsDock::newCSharpScriptRequested, this,
+            &MainWindow::onNewCSharpScriptRequested);
     // .anim 剪辑资产 → 在 Animation 窗口打开（制作/编辑 .anim 资产）；如需应用到 Animator 状态仍可用 onAnimOpenRequested
     connect(m_assets, &AssetsDock::animOpenRequested, this, &MainWindow::onAnimationOpenRequested);
     // 双击 .sprite → 切到精灵表 Dock 并打开
@@ -1852,6 +1859,56 @@ void MainWindow::openIde()
         m_log->appendMessage(err, Qt::red);
         QMessageBox::warning(this, tr("打开代码"), err);
     }
+}
+
+void MainWindow::onCSharpScriptOpenRequested(const QString &path)
+{
+    if (!hasProject()) return;
+
+    const QString ide = m_project.ideExePath();
+    if (ide.isEmpty()) {
+        QMessageBox::information(this, tr("打开 C# 脚本"),
+            tr("尚未配置代码编辑器。\n\n"
+               "请通过「文件 → 项目设置 → 通用 → 代码编辑器」选择已安装的 IDE（本机可自动探测），"
+               "保存后即可双击 .cs 脚本在 IDE 中打开。"));
+        return;
+    }
+
+    const IdeInfo info{ QFileInfo(ide).fileName(), ide };
+    QString err;
+    if (startIdeFile(info, path, &err)) {
+        m_log->appendMessage(tr("已启动代码编辑器 %1，打开脚本：%2")
+            .arg(info.name, QDir::toNativeSeparators(path)));
+    } else {
+        m_log->appendMessage(err, Qt::red);
+        QMessageBox::warning(this, tr("打开 C# 脚本"), err);
+    }
+}
+
+void MainWindow::onNewCSharpScriptRequested(const QString &baseDir)
+{
+    if (!hasProject()) return;
+
+    bool ok = false;
+    const QString scriptName = QInputDialog::getText(
+        this, tr("新建 C# 脚本"),
+        tr("脚本名（类名，例如 PlayerController）：\n"
+           "类名只能包含字母、数字、下划线，首字符不能是数字。"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok || scriptName.trimmed().isEmpty()) return;
+
+    QString createdPath;
+    if (!m_project.createCSharpScript(baseDir, scriptName, &createdPath)) {
+        m_log->appendMessage(m_project.error(), Qt::red);
+        QMessageBox::warning(this, tr("新建 C# 脚本"), m_project.error());
+        return;
+    }
+
+    m_assets->revealAndRefresh(createdPath);
+    m_log->appendMessage(tr("已创建 C# 脚本：%1").arg(QDir::toNativeSeparators(createdPath)));
+    statusBar()->showMessage(
+        tr("已创建 %1 —— 按 Ctrl+B 构建后可挂到对象上").arg(QFileInfo(createdPath).fileName()),
+        8000);
 }
 
 /// 把项目 config.json 的 inputMappings 推入引擎：
