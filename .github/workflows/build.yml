@@ -254,11 +254,17 @@ jobs:
 
       - name: Configure CMake
         run: |
+          # setup-msys2 默认不会把 Windows 的 .NET 安装目录带进 PATH，
+          # 显式补上并把解释器路径钉进 CMake 缓存，保证宿主 target 被创建。
+          export PATH="$PATH:/c/Program Files/dotnet"
+          DOTNET_BIN="$(cygpath -m "$(command -v dotnet)")"
+          echo "dotnet = $DOTNET_BIN"
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DBUILD_TOOLS=OFF \
             -DBUILD_EDITOR=ON \
-            -DBUILD_RUNTIME=ON
+            -DBUILD_RUNTIME=ON \
+            -DDOTNET_EXECUTABLE="$DOTNET_BIN"
 
       - name: Build
         run: cmake --build build --parallel
