@@ -152,6 +152,32 @@ namespace ShitEngine.Hosting
         public IntPtr Resource_SetAssetRoot;
         public IntPtr Resource_GetAssetRoot;
         public IntPtr Resource_ResolvePath;
+
+        // ── 反射字段 / 属性通用访问 ──
+        public IntPtr Component_GetFieldJson;
+        public IntPtr Component_SetFieldJson;
+        public IntPtr Component_GetPropertyJson;
+        public IntPtr Component_SetPropertyJson;
+
+        // ── Prefab 实例化 ──
+        public IntPtr Scene_InstantiatePrefab;
+
+        // ── Animator / Animation / Camera ──
+        public IntPtr Animator_SetFloat;
+        public IntPtr Animator_SetBool;
+        public IntPtr Animator_SetTrigger;
+        public IntPtr Animator_GetStateCount;
+        public IntPtr Animator_GetCurrentStateIndex;
+        public IntPtr Animator_GetCurrentStateName;
+        public IntPtr Animator_SetCurrentState;
+        public IntPtr Animation_Play;
+        public IntPtr Animation_Stop;
+        public IntPtr Animation_Pause;
+        public IntPtr Animation_Resume;
+        public IntPtr Animation_IsPlaying;
+        public IntPtr Animation_GetCurrentName;
+        public IntPtr Camera_WorldToScreen;
+        public IntPtr Camera_ScreenToWorld;
     }
 
     /// <summary>

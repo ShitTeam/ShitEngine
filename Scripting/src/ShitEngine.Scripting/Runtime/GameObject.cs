@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ShitEngine.Runtime;
 
 namespace ShitEngine
@@ -39,6 +40,28 @@ namespace ShitEngine
         {
             Handle = handle;
         }
+
+        /// <summary>取父对象；根对象或对象无效时返回 <see cref="None"/>。</summary>
+        public GameObject Parent
+        {
+            get
+            {
+                if (!IsValid) return None;
+                ulong parent = ScriptHost.World.GetParent(Handle);
+                return parent == 0 ? None : new GameObject(parent);
+            }
+        }
+
+        /// <summary>设置父对象（<see langword="null"/> / <see cref="None"/> = 解除父子关系）。</summary>
+        public void SetParent(GameObject? parent)
+        {
+            if (!IsValid) return;
+            ScriptHost.World.SetParent(Handle, parent is null ? 0 : parent.Handle);
+        }
+
+        /// <summary>子对象列表（快照，添加顺序）。</summary>
+        public IReadOnlyList<GameObject> Children =>
+            IsValid ? ScriptHost.World.GetChildren(Handle) : Array.Empty<GameObject>();
 
         /// <summary>对象是否仍然有效（未被销毁）。</summary>
         public bool IsValid => Handle != 0 && ScriptHost.World.IsAlive(Handle);

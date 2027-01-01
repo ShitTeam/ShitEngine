@@ -468,7 +468,10 @@ bool ScriptBridge::registerManagedTypes() {
             }
         }
 
-        TypeRegistry::Register(builder.Finish());
+        TypeInfo managedInfo = builder.Finish();
+        managedInfo.displayName = JsonString(desc, "displayName");
+        managedInfo.category    = JsonString(desc, "category");
+        TypeRegistry::Register(std::move(managedInfo));
         m_registeredNames.push_back(name);
         ++registered;
     }

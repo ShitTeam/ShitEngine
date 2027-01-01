@@ -18,3 +18,8 @@ QList<IdeInfo> detectInstalledIdes();
 /// 启动 IDE 打开项目根目录（startDetached，不阻塞编辑器）。
 /// 失败返回 false，err 携带原因（用于日志/弹窗）。
 bool startIdeProject(const IdeInfo &ide, const QString &projectRoot, QString *err);
+
+/// 启动 IDE 打开单个文件（双击 .cs 脚本 / 右键「打开脚本」用）。
+/// 按可执行文件适配参数（VS Code 直接传文件；devenv 用 /edit；CLion / Qt Creator 直接传文件）。
+/// 失败返回 false，err 携带原因。
+bool startIdeFile(const IdeInfo &ide, const QString &filePath, QString *err);

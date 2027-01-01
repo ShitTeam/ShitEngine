@@ -192,3 +192,23 @@ bool startIdeProject(const IdeInfo &ide, const QString &projectRoot, QString *er
     }
     return true;
 }
+
+bool startIdeFile(const IdeInfo &ide, const QString &filePath, QString *err)
+{
+    const QString nativePath = QDir::toNativeSeparators(filePath);
+    const QString exeName = QFileInfo(ide.executable).fileName().toLower();
+    QStringList args;
+    if (exeName == QLatin1String("devenv.exe"))
+        args << QStringLiteral("/edit") << nativePath;
+    else if (exeName == QLatin1String("code.exe"))
+        args << QStringLiteral("--reuse-window") << nativePath;
+    else
+        args << nativePath;
+
+    if (!QProcess::startDetached(ide.executable, args)) {
+        if (err)
+            *err = QStringLiteral("无法启动 IDE %1：%2").arg(ide.name, ide.executable);
+        return false;
+    }
+    return true;
+}

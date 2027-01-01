@@ -222,6 +222,26 @@ int capi_smoke_entry(int expect_scene) {
     smoke_check(api->Resource_SetAssetRoot      != NULL, "Resource_SetAssetRoot 非空");
     smoke_check(api->Resource_GetAssetRoot      != NULL, "Resource_GetAssetRoot 非空");
     smoke_check(api->Resource_ResolvePath       != NULL, "Resource_ResolvePath 非空");
+    smoke_check(api->Component_GetFieldJson     != NULL, "Component_GetFieldJson 非空");
+    smoke_check(api->Component_SetFieldJson     != NULL, "Component_SetFieldJson 非空");
+    smoke_check(api->Component_GetPropertyJson  != NULL, "Component_GetPropertyJson 非空");
+    smoke_check(api->Component_SetPropertyJson  != NULL, "Component_SetPropertyJson 非空");
+    smoke_check(api->Scene_InstantiatePrefab    != NULL, "Scene_InstantiatePrefab 非空");
+    smoke_check(api->Animator_SetFloat          != NULL, "Animator_SetFloat 非空");
+    smoke_check(api->Animator_SetBool           != NULL, "Animator_SetBool 非空");
+    smoke_check(api->Animator_SetTrigger        != NULL, "Animator_SetTrigger 非空");
+    smoke_check(api->Animator_GetStateCount     != NULL, "Animator_GetStateCount 非空");
+    smoke_check(api->Animator_GetCurrentStateIndex != NULL, "Animator_GetCurrentStateIndex 非空");
+    smoke_check(api->Animator_GetCurrentStateName != NULL, "Animator_GetCurrentStateName 非空");
+    smoke_check(api->Animator_SetCurrentState   != NULL, "Animator_SetCurrentState 非空");
+    smoke_check(api->Animation_Play             != NULL, "Animation_Play 非空");
+    smoke_check(api->Animation_Stop             != NULL, "Animation_Stop 非空");
+    smoke_check(api->Animation_Pause            != NULL, "Animation_Pause 非空");
+    smoke_check(api->Animation_Resume           != NULL, "Animation_Resume 非空");
+    smoke_check(api->Animation_IsPlaying        != NULL, "Animation_IsPlaying 非空");
+    smoke_check(api->Animation_GetCurrentName   != NULL, "Animation_GetCurrentName 非空");
+    smoke_check(api->Camera_WorldToScreen       != NULL, "Camera_WorldToScreen 非空");
+    smoke_check(api->Camera_ScreenToWorld       != NULL, "Camera_ScreenToWorld 非空");
 
     /* ── 日志：调用方 → 引擎（这一步在任何场景之前，验证"无场景也能打日志"） ── */
     api->Log_Write(SHIT_LOG_LEVEL_INFO, "[capi_smoke] C ABI 冒烟测试开始（由 C 编译器编译）");
@@ -544,6 +564,25 @@ int capi_smoke_entry(int expect_scene) {
             smoke_check(api->Sprite_IsFlipped(sprite) == SHIT_TRUE, "翻转标志往返必须生效");
             api->Sprite_SetTexturePath(sprite, "art/nonexistent.png");
             api->Sprite_GetTexturePath(sprite, buffer, sizeof(buffer));
+
+            /* generic field/property JSON channel (ASCII comments for C smoke file) */
+            {
+                api->Component_SetPropertyJson(sprite, "flipped", "false");
+                smoke_check(api->Sprite_IsFlipped(sprite) == SHIT_FALSE,
+                            "Component_SetPropertyJson empty");
+                char json[64];
+                int32_t jlen = api->Component_GetPropertyJson(sprite, "flipped", json, sizeof(json));
+                smoke_check(jlen == 5 && strcmp(json, "false") == 0,
+                            "Component_GetPropertyJson");
+                api->Component_SetFieldJson(sprite, "m_zIndex", "9");
+                smoke_check(api->Renderer_GetZIndex(sprite) == 9,
+                            "Component_SetFieldJson");
+                jlen = api->Component_GetFieldJson(sprite, "m_zIndex", json, sizeof(json));
+                smoke_check(jlen == 1 && strcmp(json, "9") == 0,
+                            "Component_GetFieldJson");
+                smoke_check(api->Component_SetFieldJson(sprite, "m_no_such", "1") == SHIT_FALSE,
+                            "unknown field write must fail");
+            }
             smoke_check(strcmp(buffer, "art/nonexistent.png") == 0,
                         "纹理路径必须被记住（加载失败也不丢路径，可后补文件重试）");
 

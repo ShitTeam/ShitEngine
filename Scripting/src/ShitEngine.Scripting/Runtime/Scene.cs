@@ -73,5 +73,20 @@ namespace ShitEngine
             ulong uuid = ScriptHost.World.AddComponent(gameObject.Handle, typeName ?? "");
             return uuid == 0 ? null : new Component(uuid);
         }
+
+        /// <summary>加载 .scene 文件并替换当前场景；成功返回 true。</summary>
+        public static bool LoadScene(string scenePath)
+        {
+            if (string.IsNullOrEmpty(scenePath)) return false;
+            return ScriptHost.World.LoadScene(scenePath);
+        }
+
+        /// <summary>实例化 .prefab 资产到当前场景；失败返回 <see cref="GameObject.None"/>。</summary>
+        public static GameObject InstantiatePrefab(string prefabPath, string name = "")
+        {
+            if (string.IsNullOrEmpty(prefabPath)) return GameObject.None;
+            ulong handle = ScriptHost.World.InstantiatePrefab(prefabPath, name ?? "");
+            return handle == 0 ? GameObject.None : new GameObject(handle);
+        }
     }
 }

@@ -127,6 +127,18 @@ namespace ShitEngine
         /// <summary>致命错误。</summary>
         public static void LogCritical(string message) => ScriptHost.Log.Log(ScriptLogLevel.Critical, message);
 
+        /// <summary>当前进程是否已附加托管调试器。</summary>
+        public static bool IsDebuggerAttached => System.Diagnostics.Debugger.IsAttached;
+
+        /// <summary>附加了调试器时在此处断下；未附加时是 no-op。</summary>
+        public static void Break()
+        {
+            if (System.Diagnostics.Debugger.IsAttached)
+            {
+                System.Diagnostics.Debugger.Break();
+            }
+        }
+
         /// <summary>
         /// 调试断言 —— 对应 C++ <c>ST_ASSERT</c>。
         /// </summary>

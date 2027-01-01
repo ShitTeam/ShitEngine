@@ -553,6 +553,67 @@ typedef struct ShitApiTable {
     int32_t  (SHIT_CALL *Resource_ResolvePath)(const char* utf8Path, char* buffer, uint32_t capacity);
 
     /* ──────────────────────────────────────────────────────────────────
+     * 反射字段 / 属性通用访问（C# 包装类用）
+     *
+     * 值统一是 JSON 文本，形状与 `FieldCodec` / `.scene` 落盘逐 kind 一致：
+     *   标量 → 数字 / 布尔 / 字符串；Vector2 → [x,y]；Color → [r,g,b,a]；
+     *   Rect → [x,y,w,h]；枚举 → 整数；ComponentRef → 组件 UUID 数字；
+     *   容器 → JSON 数组；聚合体 → JSON 对象。
+     *
+     * 为什么放在 C ABI：C# 包装类需要读写引擎内建组件的属性（Camera 的 zoom、
+     * RigidBody2D 刚体参数等）。与其为每个组件逐个追加专用函数，不如复用已经
+     * 被 `.scene` 往返验证过的 `FieldCodec`——形状只有一份真相，新组件天然可用。
+     * 仍然不暴露 `Shit::FieldValue` 联合体（跨语言布局噩梦），只传 JSON 文本。
+     * ────────────────────────────────────────────────────────────────── */
+
+    /** 读组件反射字段；成功返回 JSON 文本（两趟协议），失败返回 0 */
+    int32_t (SHIT_CALL *Component_GetFieldJson)(ShitComponent self, const char* fieldName,
+                                                char* buffer, uint32_t capacity);
+    /** 写组件反射字段；成功后调用 `onFieldChanged(fieldName)` 同步运行时状态 */
+    ShitBool (SHIT_CALL *Component_SetFieldJson)(ShitComponent self, const char* fieldName,
+                                                 const char* jsonText);
+    /** 读组件反射属性（SHIT_PROPERTY getter/setter 对）；成功返回 JSON 文本 */
+    int32_t (SHIT_CALL *Component_GetPropertyJson)(ShitComponent self, const char* propertyName,
+                                                   char* buffer, uint32_t capacity);
+    /** 写组件反射属性；成功后调用 `onFieldChanged(propertyName)` */
+    ShitBool (SHIT_CALL *Component_SetPropertyJson)(ShitComponent self, const char* propertyName,
+                                                    const char* jsonText);
+
+    /* ──────────────────────────────────────────────────────────────────
+     * Prefab 实例化（`.prefab` 资产路径 → 新 GameObject 句柄）
+     * name 为 NULL/空串时沿用 Prefab 里的根名（重名自动去重由编辑器的
+     * Prefab 逻辑负责；运行时直接实例化）
+     * ────────────────────────────────────────────────────────────────── */
+    ShitGameObject (SHIT_CALL *Scene_InstantiatePrefab)(const char* utf8Path, const char* utf8Name);
+
+    /* ──────────────────────────────────────────────────────────────────
+     * Animator 状态机（Behavior 派生组件，按组件句柄寻址）
+     * ────────────────────────────────────────────────────────────────── */
+    void     (SHIT_CALL *Animator_SetFloat)(ShitComponent self, const char* name, float value);
+    void     (SHIT_CALL *Animator_SetBool)(ShitComponent self, const char* name, ShitBool value);
+    void     (SHIT_CALL *Animator_SetTrigger)(ShitComponent self, const char* name);
+    int32_t  (SHIT_CALL *Animator_GetStateCount)(ShitComponent self);
+    int32_t  (SHIT_CALL *Animator_GetCurrentStateIndex)(ShitComponent self);
+    int32_t  (SHIT_CALL *Animator_GetCurrentStateName)(ShitComponent self, char* buffer, uint32_t capacity);
+    void     (SHIT_CALL *Animator_SetCurrentState)(ShitComponent self, int32_t index);
+
+    /* ──────────────────────────────────────────────────────────────────
+     * AnimationComponent 播放控制
+     * ────────────────────────────────────────────────────────────────── */
+    ShitBool (SHIT_CALL *Animation_Play)(ShitComponent self, const char* clipName);
+    void     (SHIT_CALL *Animation_Stop)(ShitComponent self);
+    void     (SHIT_CALL *Animation_Pause)(ShitComponent self);
+    void     (SHIT_CALL *Animation_Resume)(ShitComponent self);
+    ShitBool (SHIT_CALL *Animation_IsPlaying)(ShitComponent self);
+    int32_t  (SHIT_CALL *Animation_GetCurrentName)(ShitComponent self, char* buffer, uint32_t capacity);
+
+    /* ──────────────────────────────────────────────────────────────────
+     * Camera 坐标转换
+     * ────────────────────────────────────────────────────────────────── */
+    ShitVector2 (SHIT_CALL *Camera_WorldToScreen)(ShitComponent self, ShitVector2 worldPosition);
+    ShitVector2 (SHIT_CALL *Camera_ScreenToWorld)(ShitComponent self, ShitVector2 screenPosition);
+
+    /* ──────────────────────────────────────────────────────────────────
      * 以下为未来扩展预留（追加在这里，绝不插到上面）
      * ────────────────────────────────────────────────────────────────── */
 } ShitApiTable;
@@ -596,14 +657,12 @@ SHIT_CAPI void SHIT_CALL Shit_InitReflectionTypes(void);
 /* ══════════════════════════════════════════════════════════════════════════
  * 刻意不做的部分（不是遗漏，是决定）
  *
- * 1. **反射字段读写（`FieldInfo` 的 read/write）不在本表里。**
- *    C# 侧读写自己的 `[Export]` 字段是纯粹的托管内操作，走 CLR 反射，
- *    一次都不需要跨语言；编辑器检查器读托管字段由脚本宿主提供访问器闭包
- *    （阶段 3.2），同样不经过 C ABI。把 17 种 `FieldKind` + 容器 + 结构化
- *    元素搬到这里，会得到一个比引擎内部 `FieldValue` 还复杂的跨语言
- *    变体类型，而它服务的场景（C 插件读写引擎组件字段）目前不存在。
- *    真需要时的正确做法是"按字段名 + 值类型分派的小函数族"，而不是
- *    通用的 `ShitValue` 联合体。
+ * 1. **不暴露 `FieldValue` 联合体 / 字段内存偏移**。字段读写走 JSON 文本
+ *    （`Component_Get/SetFieldJson`、`Component_Get/SetPropertyJson`），
+ *    形状复用 `FieldCodec` 与 `.scene` 的逐 kind 契约。C# 侧读写自己的
+ *    `[Export]` 字段仍是纯托管操作；包装类访问引擎内建组件字段才走这条
+ *    通用通道。把 17 种 `FieldKind` + 容器 + 结构化元素搬成一个跨语言
+ *    `ShitValue` 联合体是刻意避免的（布局与版本漂移风险远大于收益）。
  *
  * 2. **EventBus 不跨语言。**
  *    跨语言发布/订阅需要事件类型注册 + 载荷编解码 + 生命周期/退订语义，

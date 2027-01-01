@@ -328,6 +328,7 @@ TEST_CASE("唯一性: 移除后可以重新添加同类型（至多一个，不�
 	auto* first = go->addComponent<ProbeComponent>();
 	REQUIRE(first != nullptr);
 	first->value = 1;
+	const auto firstUuid = first->getUuid();
 
 	go->removeComponent<ProbeComponent>();
 	CHECK(ProbeComponent::destroyed == 1);
@@ -336,7 +337,9 @@ TEST_CASE("唯一性: 移除后可以重新添加同类型（至多一个，不�
 
 	auto* second = go->addComponent<ProbeComponent>();
 	REQUIRE(second != nullptr);
-	CHECK(second != first);
+	// 不能比较裸指针：移除后分配器可能复用同一地址（Linux/macOS 实测会），
+	// 身份是否新建由 UUID 判断。
+	CHECK(second->getUuid() != firstUuid);
 	CHECK(go->getComponents().size() == 1);
 	CHECK(ProbeComponent::constructed == 2);
 	CHECK(ProbeComponent::created == 2);

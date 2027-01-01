@@ -142,6 +142,52 @@ namespace ShitEngine.Runtime
 
         /// <summary>创建对象（创建即属于场景）；失败返回 <c>0</c>。</summary>
         ulong CreateGameObject(string name);
+
+        // ── 层级 ────────────────────────────────────────
+        ulong GetParent(ulong gameObject);
+        void SetParent(ulong gameObject, ulong parent);
+        IReadOnlyList<GameObject> GetChildren(ulong gameObject);
+
+        // ── 场景切换 / Prefab ────────────────────────────
+        bool LoadScene(string scenePath);
+        ulong InstantiatePrefab(string prefabPath, string name);
+
+        // ── 组件反射字段 / 属性（JSON 文本，形状同 FieldCodec）──
+        string GetFieldJson(ulong componentUuid, string fieldName);
+        bool SetFieldJson(ulong componentUuid, string fieldName, string json);
+        string GetPropertyJson(ulong componentUuid, string propertyName);
+        bool SetPropertyJson(ulong componentUuid, string propertyName, string json);
+
+        // ── 内建组件专用操作 ─────────────────────────────
+        Vector2 CameraWorldToScreen(ulong componentUuid, Vector2 worldPosition);
+        Vector2 CameraScreenToWorld(ulong componentUuid, Vector2 screenPosition);
+
+        void AnimatorSetFloat(ulong componentUuid, string name, float value);
+        void AnimatorSetBool(ulong componentUuid, string name, bool value);
+        void AnimatorSetTrigger(ulong componentUuid, string name);
+        int AnimatorGetStateCount(ulong componentUuid);
+        int AnimatorGetCurrentStateIndex(ulong componentUuid);
+        string AnimatorGetCurrentStateName(ulong componentUuid);
+        void AnimatorSetCurrentState(ulong componentUuid, int index);
+
+        bool AnimationPlay(ulong componentUuid, string clipName);
+        void AnimationStop(ulong componentUuid);
+        void AnimationPause(ulong componentUuid);
+        void AnimationResume(ulong componentUuid);
+        bool AnimationIsPlaying(ulong componentUuid);
+        string AnimationGetCurrentName(ulong componentUuid);
+
+        void AudioPlay(ulong componentUuid);
+        void AudioStop(ulong componentUuid);
+        void AudioPause(ulong componentUuid);
+
+        bool RigidBodyHasValidBody(ulong componentUuid);
+        Vector2 RigidBodyGetLinearVelocity(ulong componentUuid);
+        void RigidBodySetLinearVelocity(ulong componentUuid, Vector2 velocity);
+        void RigidBodyApplyForce(ulong componentUuid, Vector2 force, bool wake);
+        void RigidBodyApplyForceToCenter(ulong componentUuid, Vector2 force, bool wake);
+        void RigidBodyApplyImpulse(ulong componentUuid, Vector2 impulse, bool wake);
+        void RigidBodySetTransform(ulong componentUuid, Vector2 position, float rotationDegrees);
     }
 
     /// <summary>

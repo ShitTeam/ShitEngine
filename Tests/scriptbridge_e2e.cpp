@@ -233,6 +233,15 @@ int main(int argc, char** argv) {
                           } } },
                 }) },
             },
+            json{
+                { "name", "Probe" },
+                { "parent", -1 },
+                { "data", json::array({
+                    json{ { "type", "TransformComponent" },
+                          { "fields", json{ { "m_position", json::array({ 0.0, 0.0 }) } } } },
+                    json{ { "type", "NativeProbe" }, { "fields", json::object() } },
+                }) },
+            },
         }) },
     };
 
@@ -294,6 +303,30 @@ int main(int argc, char** argv) {
           "第一次 update 触发 OnStart（SamplePlayer.OnStart 把 Title 设为「已开始」）");
     check(std::fabs(readNumber(*speedField, player) - 123.0) < 1e-4,
           "OnStart 不破坏已重放的 Speed=123");
+
+    // ── 运行时包装 API（NativeProbe 在真实宿主里走 NativeWorldBackend → C ABI）──
+    {
+        const TypeInfo* probeTi = TypeRegistry::Get("NativeProbe");
+        check(probeTi != nullptr, "TypeRegistry 里能找到 NativeProbe");
+        GameObject* probeGo = scene->findGameObjectByName("Probe");
+        check(probeGo != nullptr, "场景里找到 Probe 对象");
+        ManagedComponent* probe = probeGo ? findManaged(probeGo, "NativeProbe") : nullptr;
+        check(probe != nullptr, "Probe 上挂载了 NativeProbe 托管组件");
+        if (probeTi && probe) {
+            const FieldInfo* reportField = findField(probeTi, "Report");
+            const FieldInfo* passedField = findField(probeTi, "Passed");
+            check(reportField && passedField, "NativeProbe 的 Report/Passed 字段进入 TypeInfo");
+            if (reportField && passedField) {
+                const std::string report = readString(*reportField, probe);
+                const double passed = readNumber(*passedField, probe);
+                if (!report.empty() && report != "OK") {
+                    std::printf("  [info] NativeProbe failures: %s\n", report.c_str());
+                }
+                check(report == "OK", "运行时包装 API 全链路检查（字段/属性/组件/层级）通过");
+                check(std::fabs(passed - 18.0) < 0.5, "NativeProbe 通过断言数 = 18");
+            }
+        }
+    }
 
     // ── ⑤ 实例存活时经 FieldInfo 访问器写字段 → 读回 ──
     check(FieldCodec::FromJson(*speedField, player, json(456.0)), "FieldCodec 写 Speed=456 返回 true");

@@ -98,6 +98,8 @@ private slots:
     void onProjectSettings();            ///< 项目设置（SDK 目录等）
     void onExportGame();                 ///< 导出游戏：装配绿色免安装游戏包
     void openIde();                      ///< 用项目设置中配置的 IDE 打开项目
+    void onCSharpScriptOpenRequested(const QString &path);  ///< 用配置的 IDE 打开单个 .cs 文件
+    void onNewCSharpScriptRequested(const QString &baseDir); ///< 新建 C# 脚本并刷新资源面板
     void onBuildScripts();               ///< 构建脚本工程（Ctrl+B）→ 成功后热重载
     void openAnimatorEditor();           ///< 显示并聚焦 Animator 状态机窗口（方案 A：检查器入口按钮触发）
     void openAnimationEditor();          ///< 显示并聚焦 Animation 帧动画窗口（检查器入口按钮触发）

@@ -6,5 +6,6 @@
         <file>templates/scripts/Behaviors.h.in</file>
         <file>templates/scripts/ShitScripts.csproj.in</file>
         <file>templates/scripts/Player.cs.in</file>
+        <file>templates/scripts/Script.cs.in</file>
     </qresource>
 </RCC>

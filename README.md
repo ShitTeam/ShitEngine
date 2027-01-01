@@ -37,6 +37,7 @@ ShitEngine 是一个从零构建、面向对象 + 组件化的轻量级 2D 游�
 - **类型安全事件总线** — `EventBus` 缓冲队列模式，回调内可安全订阅/派发
 - **动作/轴输入映射** — 键鼠三态（Down/Pressed/Released）+ `settings.json` / `config.json` 动作轴映射，编辑器「项目设置」页可视化编辑
 - **插件架构** — 插件 DLL = 脚本库（只导出身份 + `RegisterPluginTypes`），Runtime 与编辑器共用 `PluginManager`，C++ 行为可实例化/编辑/序列化
+- **C# 脚本（Windows，.NET 10）** — 新建项目时可选 C# 脚本工程；引擎通过稳定 C ABI + `ShitScriptHost`（CoreCLR）托管用户程序集。`ScriptBehaviour` 生命周期钩子与 C++ 一一对应，`[Export]` 成员（字段/属性）自动进入检查器与 `.scene` 序列化；托管侧提供 `GameObject` / `Scene` / `Input` / `Time` / `Camera` / `SpriteRenderer` / `RigidBody2D` / `Animator` 等内建组件包装，支持层级、场景切换与 `InstantiatePrefab`；`Ctrl+B` 构建后可热重载并保留 `[Export]` 字段值。详见下方「C# 脚本」章节
 - **Qt 可视化编辑器** — 进程内嵌引擎预览：场景树、属性检查器（反射字段 + 拖拽引用 + **文件拖入自动填充路径字段**）、双视口、Gizmo 移动/旋转/缩放、撤销/重做、Unity 式播放三态（运行/暂停/停止 + 运行前快照回滚）、瓦片刷图、物理碰撞体/关节调试绘制、Animator 状态机图与帧动画 Dope Sheet 窗口、Unity 风格资源窗口、一键导出绿色免安装游戏包
 - **文件日志落盘** — 引擎与编辑器日志实时写入项目 `.shitengine/log/`（按启动时间归档、逐条 flush），进程崩溃时最后一段日志不丢失，配合编辑器日志面板排查问题
 
@@ -94,8 +95,8 @@ Game::Destroy()
 1. 从 [GitHub Release](https://github.com/ShitTeam/ShitEngine/releases) 下载带编辑器的 SDK 包（`Editor.exe` + `ShitRuntime.exe`）
 2. 「文件 → 新建项目」：填项目名与位置，自动生成脚本工程骨架（`Scripts/` 目录）
 3. 在场景树右键新建对象、检查器面板调属性、资源窗口拖图片进视口创建精灵——全可视化搭场景
-4. 在 `Scripts/Behaviors.h` 里写行为脚本，`Ctrl+B` 构建（自动探测编译器/生成器，热重载 DLL），▶ 进入播放态调试，■ 停止回滚运行期改动
-5. 「文件 → 导出游戏…」一键装配绿色免安装游戏包（exe + 引擎/SDL 运行库 + 脚本 DLL + 场景与资源）
+4. 在 `Scripts/Behaviors.h`（C++ 项目）或 `Scripts/src/*.cs`（C# 项目）里写行为脚本，`Ctrl+B` 构建（自动探测编译器/生成器，热重载脚本），▶ 进入播放态调试，■ 停止回滚运行期改动
+5. 「文件 → 导出游戏…」一键装配绿色免安装游戏包（exe + 引擎/SDL 运行库 + 脚本 DLL/程序集 + 场景与资源）
 
 编辑器把引擎**进程内嵌**（`EnginePreview` 持有独立 `EngineContext`）：场景树/检查器/视口直接读写引擎对象，播放态支持输入转发、场景同步与运行前快照回滚。完整操作见[文档站「编辑器」指南](https://engine.shitteam.top/guide/editor)与[教程](https://engine.shitteam.top/guide/tutorial)。
 
@@ -127,6 +128,51 @@ private:
 ```
 
 脚本里可以调用引擎全部 API——输入（`Input::IsActionDown("Jump")` / `GetAxis("Horizontal")`）、动画状态机（`Animator::setFloat/setTrigger`）、物理碰撞回调（`onCollisionEnter/Stay/Exit`）、音频（`AudioPlayer`）、事件总线（`EventBus`）等等，各模块用法见[文档站手册](https://engine.shitteam.top/guide/scene)。
+
+## C# 脚本（Windows / .NET 10）
+
+新建项目时脚本语言选择 **C#** 即可生成 `.csproj` 脚本工程。运行编辑器/构建 C# 脚本需要本机安装 **.NET 10 SDK**；C# 脚本宿主当前仅在 **Windows** 的 SDK 包中提供（Linux/macOS 继续使用 C++ 插件；导出的游戏会自动复制所需的 .NET 运行时文件）。
+
+编辑器内的流程：
+
+1. 资源窗口右键「新建 C# 脚本…」，输入类名生成到 `Scripts/`；双击 `.cs` 用项目设置里配置的 IDE 打开
+2. `Ctrl+B` 构建后，脚本类出现在场景树右键与检查器的「Add Component」菜单里（同名脚本每对象至多一个，已持有会置灰）
+3. 在检查器编辑 `[Export]` 字段；改代码后 `Ctrl+B` 热重载，对象与字段值保留，`OnStart` 重新执行
+4. 「文件 → 导出游戏…」会把脚本程序集、宿主文件与本地 `.NET` 运行时一起装配进游戏包
+
+```csharp
+using ShitEngine;
+using ShitEngine.Reflection;
+
+namespace MyGame
+{
+    [ScriptComponent(DisplayName = "玩家控制器", Category = "玩法")]
+    public sealed class Player : ScriptBehaviour
+    {
+        [Export(DisplayName = "移动速度", Min = 0f, Max = 1000f, Unit = "px/s")]
+        public float Speed { get; set; } = 200f;
+
+        public override void OnStart()
+        {
+            Debug.LogInfo($"玩家启动：{GameObject.Name}");
+        }
+
+        public override void OnUpdate()
+        {
+            float axis = Input.GetAxis("Horizontal");
+            if (axis != 0f)
+            {
+                Vector2 pos = Position;
+                Position = pos.WithX(pos.X + axis * Speed * Time.DeltaTime);
+            }
+        }
+    }
+}
+```
+
+托管侧提供 `GameObject`（`Parent` / `Children` / `SetParent` / `GetComponent<T>` / `AddComponent<T>`）、`Scene`（`Find` / `CreateGameObject` / `LoadScene` / `InstantiatePrefab`）以及 `Transform`、`Renderer`、`SpriteRenderer`、`Camera`、`AudioSource`、`RigidBody2D`、`BoxCollider2D`、`CircleCollider2D`、`Joint2D`、`Animator`、`AnimationComponent`、`Tilemap` 与 UI 组件包装类；字段与属性读写通过 `Component_Get/SetFieldJson` / `Component_Get/SetPropertyJson` 复用引擎 `FieldCodec` 契约，写入会触发 `onFieldChanged` 同步运行时状态。
+
+已知限制：`ExecuteInEditMode` 编辑态脚本、跨语言 `EventBus`、`[Export]` 自定义结构体/嵌套容器、IDE 断点附加（需外部 `vsdbg` / `netcoredbg`，已有 PDB 行号与 `Debug.Break()`）以及 NativeAOT 导出尚未实现。
 
 ## 从源码构建（贡献者）
 

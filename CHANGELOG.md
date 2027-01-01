@@ -5,7 +5,38 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.5.0] - 2027-01-01
+
+### 新增（编辑器 C# 脚本资产：新建 + 双击打开 IDE）
+
+- **Assets 面板右键「新建 C# 脚本…」**（仅 C# 脚本工程，即 `Scripts/*.csproj` 存在时显示）：弹窗输入类名，经 `Project::createCSharpScript` 校验合法标识符 / 非 C# 关键字 / 全 `Scripts/` 下无同名类（跨子目录查重，避免同名类编译期撞车），按 `Editor/templates/scripts/Script.cs.in` 模板生成到选中的 `Scripts/` 子目录（目录不在 `Scripts/` 内则回落 `Scripts/src/`）。创建后资源面板刷新并选中新文件，状态栏提示按 `Ctrl+B` 构建，构建后该脚本类进入「Add Component」菜单。
+- **双击 `.cs` / 右键「打开脚本（IDE）」**：调用项目设置里配置的 `editor.ideExe` 打开该文件（新增 `startIdeFile`，按可执行文件适配参数：`devenv.exe` 用 `/edit`，`code.exe` 用 `--reuse-window`，CLion / Qt Creator 直接传文件）。未配置 IDE 时提示去「项目设置 → 通用 → 代码编辑器」选择。
+- 新增模板 `Editor/templates/scripts/Script.cs.in`（`[ScriptComponent]` + `ScriptBehaviour` + `OnStart`/`OnUpdate` 钩子），并加入 `Editor/resources.qrc`。
+- 受影响文件：`Editor/assetsdock.{h,cpp}`、`Editor/project.{h,cpp}`、`Editor/idefinder.{h,cpp}`、`Editor/mainwindow.{h,cpp}`、`Editor/resources.qrc`、`Editor/templates/scripts/Script.cs.in`。
+
+### 新增（C# 运行时 API 全覆盖——组件包装 / 层级 / 场景 / Prefab）
+
+- **C ABI 通用反射字段/属性通道**：表末尾追加 `Component_GetFieldJson` / `Component_SetFieldJson` / `Component_GetPropertyJson` / `Component_SetPropertyJson`（值形状复用 `FieldCodec` 与 `.scene` 契约，按反射基类链查找字段/属性，写入后触发 `Component::onFieldChanged` 同步运行时状态），并追加 `Scene_InstantiatePrefab`、`Animator_*`（SetFloat/SetBool/SetTrigger/状态查询与切换）、`Animation_*`（Play/Stop/Pause/Resume/查询）、`Camera_WorldToScreen` / `Camera_ScreenToWorld`。
+- **托管 SDK 内建组件包装类**：`Renderer` / `SpriteRenderer` / `Camera` / `AudioSource` / `RigidBody2D` / `BoxCollider2D` / `CircleCollider2D` / `Joint2D` / `Animator` / `AnimationComponent` / `Tilemap` / `UICanvas` / `UITransform` / `UIImage` / `UIText` / `UIButton` / `UITextInput` / `UITextBox` / `UITextArea`，覆盖字段、属性与播放/物理/状态机/相机坐标转换操作。
+- **层级 / 场景 / Prefab API**：`GameObject.Parent` / `SetParent` / `Children`（防环由引擎语义保证），`Scene.LoadScene(string)`、`Scene.InstantiatePrefab(string path, string name = "")`，`Component.TypeName`。
+- **`IWorldBackend` 扩展**：新增层级、场景切换、Prefab 实例化、字段/属性 JSON、相机/动画/音频/刚体专用操作；`NativeWorldBackend` 全部映射到 C ABI，`FakeWorld` 同步实现并补充 10 条托管侧包装/层级/场景测试（`NativeComponentWrapperTests`，托管测试总数 110→120）。
+- `Tests/capi_smoke.c` 为全部新函数补判空断言，并新增真实组件上的字段/属性 JSON 往返断言（含基类继承字段 `m_zIndex` 与 `flipped` 属性）。
+- 新增 `Debug.IsDebuggerAttached` / `Debug.Break()` 调试辅助（配合既有 PDB 符号加载，异常堆栈带行号；断点命中仍需外部调试器 `vsdbg` / `netcoredbg`）。
+- **托管侧端到端包装探针**：示例脚本新增 `NativeProbe`，在真实宿主 + 真实 `ShitEngine.dll` 里走 `NativeWorldBackend → ShitApiTable → 引擎` 验证字段/属性 JSON、内建组件包装与父子层级（`ShitScriptBridgeE2E` 扩到 64 条检查，含 18 条探针断言）。
+- 受影响文件：`Engine/include/ShitEngine/CApi/ShitApi.h`、`Engine/src/ShitEngine/CApi/ShitApi.cpp`、`Scripting/src/ShitEngine.Scripting/Runtime/{Backends,Component,Facades,GameObject,Scene,FieldIo,NativeComponents}.cs`、`Scripting/src/ShitScriptHost.Managed/Native/{NativeAbi,EngineApi,NativeBackends}.cs`、`Scripting/samples/SampleScripts/NativeProbe.cs`、`Scripting/tests/ShitEngine.Scripting.Tests/{FakeWorld,NativeComponentWrapperTests}.cs`、`Tests/capi_smoke.c`、`Tests/scriptbridge_e2e.cpp`。
+
+### 新增（C# 脚本接入编辑器组件工作流）
+
+- **场景树右键恢复「添加组件」子菜单**：与检查器底部 Add Component 共用 `Editor/componentmenu.h`；`Ctrl+B` 构建并注册进 `TypeRegistry` 的 C# 脚本类型与原生组件同列，已持有类型置灰标注「（已有）」；添加走撤销事务 + dirty，添加后自动刷新检查器。
+- **`[ScriptComponent(DisplayName=..., Category=...)]` 真正生效**：`TypeInfo` 新增 `displayName` / `category`（`ScriptBridge` 从宿主描述符读取）；检查器组件标题与 Add Component 菜单显示 `DisplayName`（无则裸类名，悬停提示限定名），非空 `Category` 归入分类子菜单。
+- **修复无 `[Export]` 字段的 C# 脚本在检查器中完全不可见**：此前 `Inspector::setGameObject` 用 `fields.empty()` 当作「无反射元数据」跳过整个组件，导致只有生命周期钩子的脚本挂载后看不到标题栏/移除按钮；现在只按 `getTypeInfo() == nullptr` 跳过，零字段组件仍显示标题栏并可移除。
+- `Script.cs.in` 模板补充一个 `[Export]` 示例字段（`Speed`，含显示名/范围/单位），新建脚本挂载后检查器立即有可编辑字段。
+- 受影响文件：`Engine/include/ShitEngine/Reflection/TypeInfo.h`、`Engine/src/ShitEngine/Scripting/ScriptBridge.cpp`、`Editor/componentmenu.h`、`Editor/scenetree.{h,cpp}`、`Editor/inspector.cpp`、`Editor/templates/scripts/Script.cs.in`。
+
+### 修复与发布工程
+
+- **修复跨平台测试不稳定**：`Tests/test_component_uniqueness.cpp` 移除后重加同类型组件的断言此前比较裸指针 `second != first`，Linux/macOS 分配器会复用已释放地址导致 PR CI 失败；改为比较组件 UUID（`second->getUuid() != firstUuid`）。
+- **发布工程**：根 `CMakeLists.txt` 与 `Editor/CMakeLists.txt` 版本提升到 `1.5.0`；`build.yml` 的 MinGW Windows job 增加 `setup-dotnet` 以产出带 C# 宿主的 SDK，两个 Windows job 在打包后硬校验 SDK 必含宿主文件与 `lib/dotnet/ShitEngine.Scripting.dll`，`dotnet` job 增加宿主工程跨平台编译；`README.md` 增加 C# 脚本章节与已知限制。
 
 ### 变更（设计决策：把「每类型一组件」写成显式硬约束）
 
@@ -16,7 +47,7 @@
 - **修复：C# 脚本类型此前根本不出现在编辑器「Add Component」菜单里**。菜单候选走 `Editor/componentmenu.h` 的 `isComponentDerived`（沿 `TypeInfo::baseType` 链找 `"Component"`），`ComponentRef` 可赋值性检查同理；而 `ScriptBridge::registerManagedTypes` 给脚本 `TypeInfo` 建 builder 时**没挂基类链**（`baseType == nullptr`）→ 脚本类型被菜单静默排除（`preview.cpp` 里"菜单多几个 C# 类型（点上去也真能用）"的注释并未兑现；已真机 E2E 过的只是场景里已写好的脚本）。现每个托管脚本类型 `builder.Base("Behavior")`（`Behavior` 的基类是 `Component`；`ManagedComponent` 自身没有反射 `TypeInfo`）。**只加这一行仍然不生效**：`ScriptBridge` 走 `TypeRegistry::Register(builder.Finish())` 而非 `builder.Register<T>()`，而 `registerType` 此前不解析 `baseTypeName`（只有 `builder.Register<T>()` 或 `ResolveBases()` 才解析）→ `baseType` 依旧为空。修法：`TypeRegistry::registerType` 在注册时就地解析一次 `baseTypeName`（解析不到留待 `ResolveBases()`），所有直接 `Register(TypeInfo&&)` 的调用方一并受益。挂链后菜单列出脚本类，已持有该脚本类型的对象置灰标「（已有）」——与原生组件同一套「每类型一组件」菜单语义。
 - **文档**：`GameObject.h` 类注释新增「硬约束：每类型一组件」整段（含六个入口与"若将来反转要动哪些"的指针）；C# SDK 的 `ScriptComponentAttribute` / `GameObject.AddComponent<T>` / `Scene.AddComponent` XML 文档同步；`README.md` 特性列表加入该约束；`AGENTS.md`/`CLAUDE.md`（本地）新增约束 + 托管反射基类链两条规则；`ARCHITECTURE_ROADMAP.md` §5 新增 **D6** 决策记录（理由、落地、反转成本）。
 - **测试**：新增 `Tests/test_component_uniqueness.cpp`（8 用例，不依赖 .NET/窗口）——`addComponent<T>` 第二次调用不构造不重跑生命周期不 bump 代数；`addComponentInstance` 丢弃并销毁重复实例（构造/销毁/onCreate/onAttach 计数证明不泄漏、不覆盖已有字段与 UUID）；反射工厂（`SpriteRenderer`）路径同样落到已有实例；**托管脚本**不同类各占槽位可共存、同一类第二份被丢弃、移除后可重挂；`.scene` 同对象重复组件条目合并为一个实例且后条目字段生效、再保存只剩一条；`Prefab::apply` 对已有组件 + 重复条目归并到同一实例；移除后可重新添加（"至多一个"不是"一生一个"）；另 1 条验证不同原生类型互不挤占。既有 `tests/capi_smoke.c`（`GameObject_AddComponent` 重复返回同句柄）与 `ScriptDispatcherTests.GameObject_AddAndRemoveComponent`（C# `AddComponent<T>` 返回同一 UUID）继续看守 C ABI / C# 侧。
-- **新自动化冒烟 `Tests/scriptbridge_e2e.cpp`（`ShitScriptBridgeE2E`，把上一轮真机 Editor E2E 的引擎侧链路变成可重复测试）**：此前自动化只到 `scripthost_e2e.c`（直接调宿主函数表，绕开 `ScriptBridge`），Editor 的 5 个 C# 链路缺陷里三个的修法都在 `ScriptBridge` 却只靠手点验证。新测试（`if(TARGET ShitScriptHost)` 下构建；无宿主/程序集/运行时返回 77 SKIP，与 `scripthost_*` 同一约定）在**同一进程、同一份 `ShitEngine.dll`** 里走编辑器/Runtime 的同一入口 `ScriptBridge::Load(exeDir/ShitScriptHost.dll, exeDir/SampleScripts.dll)`，58 条检查：宿主就绪 → 托管类型注册/稳定 typeId → **反射基类链到 Component**（本轮修复的回归；正是它抓出了 `registerType` 不解析 `baseTypeName` 的残余问题）→ 描述符 JSON 不再输出 `allowMultiple` → `.scene` 里的 `SamplePlayer` 反序列化为 `ManagedComponent` 且 `Speed=123` / `Title` / `Health=77` 经挂载前入队 + 实例建成后重放生效 → `SceneManager::Update()` 驱动 `OnStart`（Title→「已开始」）→ `FieldInfo` 写 `Speed=456` 读回（写穿到托管实例）→ **同一对象再加一份 `SamplePlayer` 被丢弃返回已有、`SampleSpinner` 另占槽位共存、重复 Spinner 也丢弃** → `ReloadWithSceneBarrier("")` 原地热重载：同 typeId、基类链仍完好、**字段 456 /「热重载前」/ 77 全部保留**、新实例句柄、`isStarted` 复位、再 update 重新 `OnStart` → 先 `SceneManager::Destroy()` 再 `Unload()` 后类型注销。CI 的 Windows job 已装 .NET 10 并构建宿主，ctest 会自动跑它（本机 MinGW Debug 实测 **4/4 通过**，该用例 58/58）。
+- **新自动化冒烟 `Tests/scriptbridge_e2e.cpp`（`ShitScriptBridgeE2E`，把上一轮真机 Editor E2E 的引擎侧链路变成可重复测试）**：此前自动化只到 `scripthost_e2e.c`（直接调宿主函数表，绕开 `ScriptBridge`），Editor 的 5 个 C# 链路缺陷里三个的修法都在 `ScriptBridge` 却只靠手点验证。新测试（`if(TARGET ShitScriptHost)` 下构建；无宿主/程序集/运行时返回 77 SKIP，与 `scripthost_*` 同一约定）在**同一进程、同一份 `ShitEngine.dll`** 里走编辑器/Runtime 的同一入口 `ScriptBridge::Load(exeDir/ShitScriptHost.dll, exeDir/SampleScripts.dll)`，64 条检查：宿主就绪 → 托管类型注册/稳定 typeId → **反射基类链到 Component**（本轮修复的回归；正是它抓出了 `registerType` 不解析 `baseTypeName` 的残余问题）→ 描述符 JSON 不再输出 `allowMultiple` → `.scene` 里的 `SamplePlayer` 反序列化为 `ManagedComponent` 且 `Speed=123` / `Title` / `Health=77` 经挂载前入队 + 实例建成后重放生效 → `SceneManager::Update()` 驱动 `OnStart`（Title→「已开始」），同帧 `NativeProbe` 在真实宿主里验证内建组件包装 / 字段属性 JSON / 层级（18 条断言）→ `FieldInfo` 写 `Speed=456` 读回（写穿到托管实例）→ **同一对象再加一份 `SamplePlayer` 被丢弃返回已有、`SampleSpinner` 另占槽位共存、重复 Spinner 也丢弃** → `ReloadWithSceneBarrier("")` 原地热重载：同 typeId、基类链仍完好、**字段 456 /「热重载前」/ 77 全部保留**、新实例句柄、`isStarted` 复位、再 update 重新 `OnStart` → 先 `SceneManager::Destroy()` 再 `Unload()` 后类型注销。CI 的 Windows job 已装 .NET 10 并构建宿主，ctest 会自动跑它（本机 MinGW Debug 实测 **4/4 通过**，该用例 64/64）。
 - 受影响文件：`Engine/include/ShitEngine/GameObject/GameObject.h`、`Engine/src/ShitEngine/Scripting/ScriptBridge.cpp`、`Engine/src/ShitEngine/Reflection/TypeRegistry.cpp`、`Engine/include/ShitEngine/CApi/ShitScriptHostApi.h`、`Scripting/src/ShitEngine.Scripting/{ScriptComponentAttribute.cs,Reflection/ExportScanner.cs,Runtime/GameObject.cs,Runtime/Scene.cs}`、`Scripting/src/ShitScriptHost.Managed/Hosting/ScriptHostCore.cs`、`Scripting/tests/ShitEngine.Scripting.Tests/ExportScannerTests.cs`、`Tests/test_component_uniqueness.cpp`、`Tests/scriptbridge_e2e.cpp`、`Tests/CMakeLists.txt`、`README.md`、`ARCHITECTURE_ROADMAP.md`、`CHANGELOG.md`。
 
 ### 修复（Editor C# 链路真机 E2E —— 5 个只有真点编辑器才暴露的缺陷）

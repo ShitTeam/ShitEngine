@@ -29,9 +29,39 @@ namespace ShitEngine.Tests
     {
         private readonly Dictionary<ulong, FakeObject> _objects = new Dictionary<ulong, FakeObject>();
         private readonly Dictionary<ulong, FakeComponent> _componentsByUuid = new Dictionary<ulong, FakeComponent>();
+        private readonly Dictionary<ulong, Dictionary<string, string>> _componentFields = new Dictionary<ulong, Dictionary<string, string>>();
+        private readonly Dictionary<ulong, Dictionary<string, string>> _componentProperties = new Dictionary<ulong, Dictionary<string, string>>();
+        private readonly Dictionary<ulong, Vector2> _linearVelocities = new Dictionary<ulong, Vector2>();
         private ulong _nextObjectHandle = 1;
         private ulong _nextUuid = 1000;
         private ulong _generation;
+
+        /// <summary>最近一次 LoadScene 的路径（测试断言用）。</summary>
+        public string LastLoadedScene { get; private set; } = "";
+
+        /// <summary>最近一次实例化 Prefab 的路径（测试断言用）。</summary>
+        public string LastInstantiatedPrefab { get; private set; } = "";
+
+        /// <summary>音频组件是否处于播放状态（测试断言用）。</summary>
+        public bool AudioIsPlaying { get; private set; }
+
+        /// <summary>Animator 当前状态索引。</summary>
+        public int AnimatorCurrentState { get; set; } = -1;
+
+        /// <summary>Animator 最近设置的参数。</summary>
+        public Dictionary<string, float> AnimatorFloats { get; } = new Dictionary<string, float>(StringComparer.Ordinal);
+
+        /// <summary>Animator 最近设置的布尔参数。</summary>
+        public HashSet<string> AnimatorBools { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>Animator 最近触发的触发器。</summary>
+        public HashSet<string> AnimatorTriggers { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>最近调用 Animation.Play 的剪辑名。</summary>
+        public string AnimationCurrentClip { get; private set; } = "";
+
+        /// <summary>Animation 是否正在播放。</summary>
+        public bool AnimationPlaying { get; private set; }
 
         /// <summary>写进日志的条目（测试断言用）。</summary>
         public List<(ScriptLogLevel Level, string Message)> Logs { get; } = new List<(ScriptLogLevel, string)>();
@@ -217,6 +247,181 @@ namespace ShitEngine.Tests
 
         public ulong CreateGameObject(string name) => CreateObject(name ?? "").Handle;
 
+        // ── 层级 ───────────────────────────────────────
+
+        public ulong GetParent(ulong gameObject) => Lookup(gameObject)?.Parent?.Handle ?? 0;
+
+        public void SetParent(ulong gameObject, ulong parent)
+        {
+            FakeObject? child = Lookup(gameObject);
+            if (child is null) return;
+            FakeObject? newParent = Lookup(parent);
+            if (newParent == child) return;
+
+            // 防环：newParent 不得在 child 的子树中
+            for (FakeObject? p = newParent; p is not null; p = p.Parent)
+            {
+                if (ReferenceEquals(p, child)) return;
+            }
+
+            child.Parent?.Children.Remove(child);
+            child.Parent = newParent;
+            if (newParent is not null && !newParent.Children.Contains(child))
+            {
+                newParent.Children.Add(child);
+            }
+
+            _generation++;
+        }
+
+        public IReadOnlyList<GameObject> GetChildren(ulong gameObject)
+        {
+            FakeObject? obj = Lookup(gameObject);
+            if (obj is null) return Array.Empty<GameObject>();
+            var result = new GameObject[obj.Children.Count];
+            for (int i = 0; i < result.Length; ++i) result[i] = new GameObject(obj.Children[i].Handle);
+            return result;
+        }
+
+        // ── 场景切换 / Prefab ──────────────────────────
+
+        public bool LoadScene(string scenePath)
+        {
+            if (string.IsNullOrEmpty(scenePath)) return false;
+            LastLoadedScene = scenePath;
+            return true;
+        }
+
+        public ulong InstantiatePrefab(string prefabPath, string name)
+        {
+            if (string.IsNullOrEmpty(prefabPath)) return 0;
+            LastInstantiatedPrefab = prefabPath;
+            string resolved = string.IsNullOrEmpty(name) ? "Prefab" : name;
+            return CreateObject(resolved).Handle;
+        }
+
+        // ── 反射字段 / 属性 ─────────────────────────────
+
+        public string GetFieldJson(ulong componentUuid, string fieldName)
+        {
+            if (!_componentsByUuid.ContainsKey(componentUuid)) return "";
+            return _componentFields.TryGetValue(componentUuid, out Dictionary<string, string>? fields) &&
+                   fields.TryGetValue(fieldName ?? "", out string? value) ? value : "";
+        }
+
+        public bool SetFieldJson(ulong componentUuid, string fieldName, string json)
+        {
+            if (!_componentsByUuid.ContainsKey(componentUuid)) return false;
+            if (!_componentFields.TryGetValue(componentUuid, out Dictionary<string, string>? fields))
+            {
+                fields = new Dictionary<string, string>(StringComparer.Ordinal);
+                _componentFields[componentUuid] = fields;
+            }
+
+            fields[fieldName ?? ""] = json ?? "";
+            return true;
+        }
+
+        public string GetPropertyJson(ulong componentUuid, string propertyName)
+        {
+            if (!_componentsByUuid.ContainsKey(componentUuid)) return "";
+            return _componentProperties.TryGetValue(componentUuid, out Dictionary<string, string>? props) &&
+                   props.TryGetValue(propertyName ?? "", out string? value) ? value : "";
+        }
+
+        public bool SetPropertyJson(ulong componentUuid, string propertyName, string json)
+        {
+            if (!_componentsByUuid.ContainsKey(componentUuid)) return false;
+            if (!_componentProperties.TryGetValue(componentUuid, out Dictionary<string, string>? props))
+            {
+                props = new Dictionary<string, string>(StringComparer.Ordinal);
+                _componentProperties[componentUuid] = props;
+            }
+
+            props[propertyName ?? ""] = json ?? "";
+            return true;
+        }
+
+        // ── 内建组件专用操作 ────────────────────────────
+
+        public Vector2 CameraWorldToScreen(ulong componentUuid, Vector2 worldPosition) => worldPosition;
+
+        public Vector2 CameraScreenToWorld(ulong componentUuid, Vector2 screenPosition) => screenPosition;
+
+        public void AnimatorSetFloat(ulong componentUuid, string name, float value) =>
+            AnimatorFloats[name ?? ""] = value;
+
+        public void AnimatorSetBool(ulong componentUuid, string name, bool value)
+        {
+            if (value) AnimatorBools.Add(name ?? "");
+            else AnimatorBools.Remove(name ?? "");
+        }
+
+        public void AnimatorSetTrigger(ulong componentUuid, string name) => AnimatorTriggers.Add(name ?? "");
+
+        public int AnimatorGetStateCount(ulong componentUuid) => 3;
+
+        public int AnimatorGetCurrentStateIndex(ulong componentUuid) => AnimatorCurrentState;
+
+        public string AnimatorGetCurrentStateName(ulong componentUuid) =>
+            AnimatorCurrentState >= 0 ? $"state{AnimatorCurrentState}" : "";
+
+        public void AnimatorSetCurrentState(ulong componentUuid, int index) => AnimatorCurrentState = index;
+
+        public bool AnimationPlay(ulong componentUuid, string clipName)
+        {
+            if (string.IsNullOrEmpty(clipName)) return false;
+            AnimationCurrentClip = clipName;
+            AnimationPlaying = true;
+            return true;
+        }
+
+        public void AnimationStop(ulong componentUuid) => AnimationPlaying = false;
+
+        public void AnimationPause(ulong componentUuid) => AnimationPlaying = false;
+
+        public void AnimationResume(ulong componentUuid) => AnimationPlaying = true;
+
+        public bool AnimationIsPlaying(ulong componentUuid) => AnimationPlaying;
+
+        public string AnimationGetCurrentName(ulong componentUuid) => AnimationCurrentClip;
+
+        public void AudioPlay(ulong componentUuid) => AudioIsPlaying = true;
+
+        public void AudioStop(ulong componentUuid) => AudioIsPlaying = false;
+
+        public void AudioPause(ulong componentUuid) => AudioIsPlaying = false;
+
+        public bool RigidBodyHasValidBody(ulong componentUuid) => _componentsByUuid.ContainsKey(componentUuid);
+
+        public Vector2 RigidBodyGetLinearVelocity(ulong componentUuid) =>
+            _linearVelocities.TryGetValue(componentUuid, out Vector2 v) ? v : Vector2.Zero;
+
+        public void RigidBodySetLinearVelocity(ulong componentUuid, Vector2 velocity) =>
+            _linearVelocities[componentUuid] = velocity;
+
+        public void RigidBodyApplyForce(ulong componentUuid, Vector2 force, bool wake)
+        {
+        }
+
+        public void RigidBodyApplyForceToCenter(ulong componentUuid, Vector2 force, bool wake)
+        {
+        }
+
+        public void RigidBodyApplyImpulse(ulong componentUuid, Vector2 impulse, bool wake)
+        {
+        }
+
+        public void RigidBodySetTransform(ulong componentUuid, Vector2 position, float rotationDegrees)
+        {
+            if (_componentsByUuid.TryGetValue(componentUuid, out FakeComponent? comp) &&
+                _objects.TryGetValue(comp.OwnerHandle, out FakeObject? obj))
+            {
+                obj.Position = position;
+                obj.Rotation = rotationDegrees;
+            }
+        }
+
         // ── ITimeSource ────────────────────────────────
 
         public float DeltaTime { get; set; } = 1.0f / 60.0f;
@@ -306,6 +511,8 @@ namespace ShitEngine.Tests
             public Vector2 Position;
             public Vector2 Scale = Vector2.One;
             public float Rotation;
+            public FakeObject? Parent;
+            public List<FakeObject> Children = new List<FakeObject>();
             public Dictionary<string, FakeComponent> Components = new Dictionary<string, FakeComponent>(StringComparer.Ordinal);
         }
 

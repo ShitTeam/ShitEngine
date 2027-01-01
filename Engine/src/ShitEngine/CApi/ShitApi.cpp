@@ -14,12 +14,20 @@
 #include "ShitEngine/Component/RendererComponent.h"
 #include "ShitEngine/Component/SpriteRenderer.h"
 #include "ShitEngine/Audio/AudioSource.h"
+#include "ShitEngine/Component/CameraComponent.h"
+#include "ShitEngine/Component/AnimationComponent.h"
+#include "ShitEngine/Animation/Animator.h"
+#include "ShitEngine/GameObject/Prefab.h"
 #include "ShitEngine/Physics/RigidBody2D.h"
+#include "ShitEngine/Reflection/FieldCodec.h"
 #include "ShitEngine/Resource/ResourceManager.h"
 #include "ShitEngine/Reflection/TypeRegistry.h"
 #include "ShitEngine/Reflection/EngineTypes.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -229,6 +237,39 @@ namespace Shit {
 			// 失败时当前场景保持不变（`SceneManager` 已保证：解析/实例化失败
 			// 不触碰当前场景），因此调用方拿到 false 后可以继续用旧场景。
 			return ToShitBool(SceneManager::LoadSceneFromFile(SafeString(utf8Path)));
+		}
+
+		ShitGameObject SceneInstantiatePrefab(const char* utf8Path, const char* utf8Name) {
+			Scene* scene = CurrentScene();
+			if (!scene || !utf8Path || !*utf8Path) return SHIT_INVALID_HANDLE;
+
+			// 路径解析：绝对路径 / 直接存在 → 原样；否则按资产根解析。
+			std::string path = SafeString(utf8Path);
+			if (!std::ifstream(path).good()) {
+				const std::string resolved = ResourceManager::ResolveAssetPath(path);
+				if (!resolved.empty()) path = resolved;
+			}
+
+			std::ifstream in(path, std::ios::binary);
+			if (!in) {
+				ST_CORE_WARN("[CApi] Scene_InstantiatePrefab：无法打开 Prefab 文件 \"{}\"", path);
+				return SHIT_INVALID_HANDLE;
+			}
+			nlohmann::json doc;
+			try {
+				in >> doc;
+			} catch (const std::exception& e) {
+				ST_CORE_WARN("[CApi] Scene_InstantiatePrefab：Prefab JSON 解析失败（{}）：{}", path, e.what());
+				return SHIT_INVALID_HANDLE;
+			}
+			try {
+				Prefab prefab = Prefab::FromJson(doc);
+				GameObject* go = prefab.instantiate(scene, SafeString(utf8Name));
+				return HandleOf(go);
+			} catch (const std::exception& e) {
+				ST_CORE_WARN("[CApi] Scene_InstantiatePrefab：实例化失败：{}", e.what());
+				return SHIT_INVALID_HANDLE;
+			}
 		}
 
 		int32_t SceneGetSystemCount() {
@@ -843,6 +884,199 @@ namespace Shit {
 		}
 
 		// ══════════════════════════════════════════════════════════════════
+		// 反射字段 / 属性通用访问
+		// ══════════════════════════════════════════════════════════════════
+
+		namespace {
+
+			const FieldInfo* FindField(const Component* comp, const char* fieldName) {
+				if (!comp || !fieldName || !*fieldName) return nullptr;
+				// 沿反射基类链查找：派生组件经反射只登记自己声明的字段，
+				// 继承字段（RendererComponent::m_zIndex / Behavior 等）在基类 TypeInfo 上。
+				for (const TypeInfo* ti = comp->getTypeInfo(); ti; ti = ti->baseType) {
+					for (const FieldInfo& f : ti->fields) {
+						if (f.name == fieldName) return &f;
+					}
+				}
+				return nullptr;
+			}
+
+			const PropertyInfo* FindProperty(const Component* comp, const char* propertyName) {
+				if (!comp || !propertyName || !*propertyName) return nullptr;
+				for (const TypeInfo* ti = comp->getTypeInfo(); ti; ti = ti->baseType) {
+					for (const PropertyInfo& p : ti->properties) {
+						if (p.name == propertyName) return &p;
+					}
+				}
+				return nullptr;
+			}
+
+		} // namespace
+
+		int32_t ComponentGetFieldJson(ShitComponent self, const char* fieldName,
+			char* buffer, uint32_t capacity) {
+			Component* comp = ResolveComponent(self);
+			const FieldInfo* f = FindField(comp, fieldName);
+			if (!f) return CopyString("", buffer, capacity);
+			try {
+				const nlohmann::json j = FieldCodec::ToJson(*f, comp);
+				if (j.is_null()) return CopyString("", buffer, capacity);
+				return CopyString(j.dump(), buffer, capacity);
+			} catch (const std::exception&) {
+				return CopyString("", buffer, capacity);
+			}
+		}
+
+		ShitBool ComponentSetFieldJson(ShitComponent self, const char* fieldName,
+			const char* jsonText) {
+			Component* comp = ResolveComponent(self);
+			const FieldInfo* f = FindField(comp, fieldName);
+			if (!f || !jsonText) return SHIT_FALSE;
+			try {
+				const nlohmann::json j = nlohmann::json::parse(jsonText);
+				if (!FieldCodec::FromJson(*f, comp, j)) return SHIT_FALSE;
+			} catch (const std::exception&) {
+				return SHIT_FALSE;
+			}
+			comp->onFieldChanged(f->name);
+			return SHIT_TRUE;
+		}
+
+		int32_t ComponentGetPropertyJson(ShitComponent self, const char* propertyName,
+			char* buffer, uint32_t capacity) {
+			Component* comp = ResolveComponent(self);
+			const PropertyInfo* p = FindProperty(comp, propertyName);
+			if (!p) return CopyString("", buffer, capacity);
+			try {
+				const nlohmann::json j = FieldCodec::ToJson(*p, comp);
+				if (j.is_null()) return CopyString("", buffer, capacity);
+				return CopyString(j.dump(), buffer, capacity);
+			} catch (const std::exception&) {
+				return CopyString("", buffer, capacity);
+			}
+		}
+
+		ShitBool ComponentSetPropertyJson(ShitComponent self, const char* propertyName,
+			const char* jsonText) {
+			Component* comp = ResolveComponent(self);
+			const PropertyInfo* p = FindProperty(comp, propertyName);
+			if (!p || !jsonText) return SHIT_FALSE;
+			try {
+				const nlohmann::json j = nlohmann::json::parse(jsonText);
+				if (!FieldCodec::FromJson(*p, comp, j)) return SHIT_FALSE;
+			} catch (const std::exception&) {
+				return SHIT_FALSE;
+			}
+			comp->onFieldChanged(p->name);
+			return SHIT_TRUE;
+		}
+
+		// ══════════════════════════════════════════════════════════════════
+		// Animator / AnimationComponent / Camera
+		// ══════════════════════════════════════════════════════════════════
+
+		namespace {
+
+			inline Animator* AnimatorOf(ShitComponent self) {
+				return dynamic_cast<Animator*>(ResolveComponent(self));
+			}
+
+			inline AnimationComponent* AnimationOf(ShitComponent self) {
+				return dynamic_cast<AnimationComponent*>(ResolveComponent(self));
+			}
+
+			inline CameraComponent* CameraOf(ShitComponent self) {
+				return dynamic_cast<CameraComponent*>(ResolveComponent(self));
+			}
+
+		} // namespace
+
+		void AnimatorSetFloat(ShitComponent self, const char* name, float value) {
+			auto* a = AnimatorOf(self);
+			if (!a || !name) return;
+			a->setFloat(SafeString(name), value);
+		}
+
+		void AnimatorSetBool(ShitComponent self, const char* name, ShitBool value) {
+			auto* a = AnimatorOf(self);
+			if (!a || !name) return;
+			a->setBool(SafeString(name), value != SHIT_FALSE);
+		}
+
+		void AnimatorSetTrigger(ShitComponent self, const char* name) {
+			auto* a = AnimatorOf(self);
+			if (!a || !name) return;
+			a->setTrigger(SafeString(name));
+		}
+
+		int32_t AnimatorGetStateCount(ShitComponent self) {
+			auto* a = AnimatorOf(self);
+			return a ? a->stateCount() : 0;
+		}
+
+		int32_t AnimatorGetCurrentStateIndex(ShitComponent self) {
+			auto* a = AnimatorOf(self);
+			return a ? a->currentStateIndex() : -1;
+		}
+
+		int32_t AnimatorGetCurrentStateName(ShitComponent self, char* buffer, uint32_t capacity) {
+			auto* a = AnimatorOf(self);
+			if (!a) return CopyString("", buffer, capacity);
+			return CopyString(a->currentStateName(), buffer, capacity);
+		}
+
+		void AnimatorSetCurrentState(ShitComponent self, int32_t index) {
+			auto* a = AnimatorOf(self);
+			if (a) a->setCurrentState(index);
+		}
+
+		ShitBool AnimationPlay(ShitComponent self, const char* clipName) {
+			auto* a = AnimationOf(self);
+			if (!a) return SHIT_FALSE;
+			const std::string name = SafeString(clipName);
+			if (name.empty()) return SHIT_FALSE;
+			a->play(name);
+			return ToShitBool(a->isPlaying());
+		}
+
+		void AnimationStop(ShitComponent self) {
+			if (auto* a = AnimationOf(self)) a->stop();
+		}
+
+		void AnimationPause(ShitComponent self) {
+			if (auto* a = AnimationOf(self)) a->pause();
+		}
+
+		void AnimationResume(ShitComponent self) {
+			if (auto* a = AnimationOf(self)) a->resume();
+		}
+
+		ShitBool AnimationIsPlaying(ShitComponent self) {
+			auto* a = AnimationOf(self);
+			return ToShitBool(a && a->isPlaying());
+		}
+
+		int32_t AnimationGetCurrentName(ShitComponent self, char* buffer, uint32_t capacity) {
+			auto* a = AnimationOf(self);
+			if (!a) return CopyString("", buffer, capacity);
+			return CopyString(a->getCurrentAnimationName(), buffer, capacity);
+		}
+
+		ShitVector2 CameraWorldToScreen(ShitComponent self, ShitVector2 worldPosition) {
+			auto* c = CameraOf(self);
+			if (!c) return ShitVector2{ 0.0f, 0.0f };
+			const Vector2 v = c->worldToScreen(Vector2{ worldPosition.x, worldPosition.y });
+			return ShitVector2{ v.x, v.y };
+		}
+
+		ShitVector2 CameraScreenToWorld(ShitComponent self, ShitVector2 screenPosition) {
+			auto* c = CameraOf(self);
+			if (!c) return ShitVector2{ 0.0f, 0.0f };
+			const Vector2 v = c->screenToWorld(Vector2{ screenPosition.x, screenPosition.y });
+			return ShitVector2{ v.x, v.y };
+		}
+
+		// ══════════════════════════════════════════════════════════════════
 		// 资源
 		// ══════════════════════════════════════════════════════════════════
 
@@ -1002,6 +1236,32 @@ namespace {
 		.Resource_SetAssetRoot = &ResourceSetAssetRoot,
 		.Resource_GetAssetRoot = &ResourceGetAssetRoot,
 		.Resource_ResolvePath  = &ResourceResolvePath,
+
+		// ── 反射字段 / 属性通用访问 ──
+		.Component_GetFieldJson    = &ComponentGetFieldJson,
+		.Component_SetFieldJson    = &ComponentSetFieldJson,
+		.Component_GetPropertyJson = &ComponentGetPropertyJson,
+		.Component_SetPropertyJson = &ComponentSetPropertyJson,
+
+		// ── Prefab 实例化 ──
+		.Scene_InstantiatePrefab = &SceneInstantiatePrefab,
+
+		// ── Animator / Animation / Camera ──
+		.Animator_SetFloat            = &AnimatorSetFloat,
+		.Animator_SetBool             = &AnimatorSetBool,
+		.Animator_SetTrigger          = &AnimatorSetTrigger,
+		.Animator_GetStateCount       = &AnimatorGetStateCount,
+		.Animator_GetCurrentStateIndex = &AnimatorGetCurrentStateIndex,
+		.Animator_GetCurrentStateName = &AnimatorGetCurrentStateName,
+		.Animator_SetCurrentState     = &AnimatorSetCurrentState,
+		.Animation_Play               = &AnimationPlay,
+		.Animation_Stop               = &AnimationStop,
+		.Animation_Pause              = &AnimationPause,
+		.Animation_Resume             = &AnimationResume,
+		.Animation_IsPlaying          = &AnimationIsPlaying,
+		.Animation_GetCurrentName     = &AnimationGetCurrentName,
+		.Camera_WorldToScreen         = &CameraWorldToScreen,
+		.Camera_ScreenToWorld         = &CameraScreenToWorld,
 	};
 
 } // namespace

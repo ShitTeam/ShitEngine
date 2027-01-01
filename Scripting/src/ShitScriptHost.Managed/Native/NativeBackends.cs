@@ -229,6 +229,230 @@ namespace ShitEngine.Hosting
             using var utf8 = new Utf8.Utf8Scope(name);
             return fn(utf8.Pointer);
         }
+
+        // ── 层级 ───────────────────────────────────────
+
+        public ulong GetParent(ulong gameObject) => _api.GameObject_GetParent?.Invoke(gameObject) ?? 0;
+
+        public void SetParent(ulong gameObject, ulong parent)
+        {
+            _api.GameObject_SetParent?.Invoke(gameObject, parent);
+        }
+
+        public IReadOnlyList<GameObject> GetChildren(ulong gameObject)
+        {
+            var fn = _api.GameObject_GetChildren;
+            if (fn is null) return Array.Empty<GameObject>();
+
+            int total = fn(gameObject, IntPtr.Zero, 0);
+            if (total <= 0) return Array.Empty<GameObject>();
+
+            IntPtr buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(total * sizeof(ulong));
+            try
+            {
+                int written = fn(gameObject, buffer, (uint)total);
+                if (written <= 0) return Array.Empty<GameObject>();
+                var result = new GameObject[written];
+                unsafe
+                {
+                    ulong* handles = (ulong*)buffer;
+                    for (int i = 0; i < written; ++i)
+                    {
+                        result[i] = new GameObject(handles[i]);
+                    }
+                }
+
+                return result;
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        // ── 场景切换 / Prefab ──────────────────────────
+
+        public bool LoadScene(string scenePath)
+        {
+            var fn = _api.Scene_LoadFromFile;
+            if (fn is null) return false;
+            using var utf8 = new Utf8.Utf8Scope(scenePath);
+            return fn(utf8.Pointer) != 0;
+        }
+
+        public ulong InstantiatePrefab(string prefabPath, string name)
+        {
+            var fn = _api.Scene_InstantiatePrefab;
+            if (fn is null) return 0;
+            using var pathUtf8 = new Utf8.Utf8Scope(prefabPath);
+            using var nameUtf8 = new Utf8.Utf8Scope(name);
+            return fn(pathUtf8.Pointer, nameUtf8.Pointer);
+        }
+
+        // ── 反射字段 / 属性 ─────────────────────────────
+
+        public string GetFieldJson(ulong componentUuid, string fieldName)
+        {
+            var fn = _api.Component_GetFieldJson;
+            if (fn is null) return "";
+            using var nameUtf8 = new Utf8.Utf8Scope(fieldName);
+            return Utf8.Read((buffer, cap) => fn(componentUuid, nameUtf8.Pointer, buffer, cap));
+        }
+
+        public bool SetFieldJson(ulong componentUuid, string fieldName, string json)
+        {
+            var fn = _api.Component_SetFieldJson;
+            if (fn is null) return false;
+            using var nameUtf8 = new Utf8.Utf8Scope(fieldName);
+            using var jsonUtf8 = new Utf8.Utf8Scope(json);
+            return fn(componentUuid, nameUtf8.Pointer, jsonUtf8.Pointer) != 0;
+        }
+
+        public string GetPropertyJson(ulong componentUuid, string propertyName)
+        {
+            var fn = _api.Component_GetPropertyJson;
+            if (fn is null) return "";
+            using var nameUtf8 = new Utf8.Utf8Scope(propertyName);
+            return Utf8.Read((buffer, cap) => fn(componentUuid, nameUtf8.Pointer, buffer, cap));
+        }
+
+        public bool SetPropertyJson(ulong componentUuid, string propertyName, string json)
+        {
+            var fn = _api.Component_SetPropertyJson;
+            if (fn is null) return false;
+            using var nameUtf8 = new Utf8.Utf8Scope(propertyName);
+            using var jsonUtf8 = new Utf8.Utf8Scope(json);
+            return fn(componentUuid, nameUtf8.Pointer, jsonUtf8.Pointer) != 0;
+        }
+
+        // ── 内建组件专用操作 ────────────────────────────
+
+        public Vector2 CameraWorldToScreen(ulong componentUuid, Vector2 worldPosition)
+        {
+            var fn = _api.Camera_WorldToScreen;
+            if (fn is null) return Vector2.Zero;
+            var v = fn(componentUuid, new NativeVector2 { X = worldPosition.X, Y = worldPosition.Y });
+            return new Vector2(v.X, v.Y);
+        }
+
+        public Vector2 CameraScreenToWorld(ulong componentUuid, Vector2 screenPosition)
+        {
+            var fn = _api.Camera_ScreenToWorld;
+            if (fn is null) return Vector2.Zero;
+            var v = fn(componentUuid, new NativeVector2 { X = screenPosition.X, Y = screenPosition.Y });
+            return new Vector2(v.X, v.Y);
+        }
+
+        public void AnimatorSetFloat(ulong componentUuid, string name, float value)
+        {
+            var fn = _api.Animator_SetFloat;
+            if (fn is null) return;
+            using var nameUtf8 = new Utf8.Utf8Scope(name);
+            fn(componentUuid, nameUtf8.Pointer, value);
+        }
+
+        public void AnimatorSetBool(ulong componentUuid, string name, bool value)
+        {
+            var fn = _api.Animator_SetBool;
+            if (fn is null) return;
+            using var nameUtf8 = new Utf8.Utf8Scope(name);
+            fn(componentUuid, nameUtf8.Pointer, value ? 1 : 0);
+        }
+
+        public void AnimatorSetTrigger(ulong componentUuid, string name)
+        {
+            var fn = _api.Animator_SetTrigger;
+            if (fn is null) return;
+            using var nameUtf8 = new Utf8.Utf8Scope(name);
+            fn(componentUuid, nameUtf8.Pointer);
+        }
+
+        public int AnimatorGetStateCount(ulong componentUuid) =>
+            _api.Animator_GetStateCount?.Invoke(componentUuid) ?? 0;
+
+        public int AnimatorGetCurrentStateIndex(ulong componentUuid) =>
+            _api.Animator_GetCurrentStateIndex?.Invoke(componentUuid) ?? -1;
+
+        public string AnimatorGetCurrentStateName(ulong componentUuid)
+        {
+            var fn = _api.Animator_GetCurrentStateName;
+            if (fn is null) return "";
+            return Utf8.Read((buffer, cap) => fn(componentUuid, buffer, cap));
+        }
+
+        public void AnimatorSetCurrentState(ulong componentUuid, int index)
+        {
+            _api.Animator_SetCurrentState?.Invoke(componentUuid, index);
+        }
+
+        public bool AnimationPlay(ulong componentUuid, string clipName)
+        {
+            var fn = _api.Animation_Play;
+            if (fn is null) return false;
+            using var nameUtf8 = new Utf8.Utf8Scope(clipName);
+            return fn(componentUuid, nameUtf8.Pointer) != 0;
+        }
+
+        public void AnimationStop(ulong componentUuid) => _api.Animation_Stop?.Invoke(componentUuid);
+
+        public void AnimationPause(ulong componentUuid) => _api.Animation_Pause?.Invoke(componentUuid);
+
+        public void AnimationResume(ulong componentUuid) => _api.Animation_Resume?.Invoke(componentUuid);
+
+        public bool AnimationIsPlaying(ulong componentUuid) =>
+            (_api.Animation_IsPlaying?.Invoke(componentUuid) ?? 0) != 0;
+
+        public string AnimationGetCurrentName(ulong componentUuid)
+        {
+            var fn = _api.Animation_GetCurrentName;
+            if (fn is null) return "";
+            return Utf8.Read((buffer, cap) => fn(componentUuid, buffer, cap));
+        }
+
+        public void AudioPlay(ulong componentUuid) => _api.AudioSource_Play?.Invoke(componentUuid);
+        public void AudioStop(ulong componentUuid) => _api.AudioSource_Stop?.Invoke(componentUuid);
+        public void AudioPause(ulong componentUuid) => _api.AudioSource_Pause?.Invoke(componentUuid);
+
+        public bool RigidBodyHasValidBody(ulong componentUuid) =>
+            (_api.RigidBody_HasValidBody?.Invoke(componentUuid) ?? 0) != 0;
+
+        public Vector2 RigidBodyGetLinearVelocity(ulong componentUuid)
+        {
+            var fn = _api.RigidBody_GetLinearVelocity;
+            if (fn is null) return Vector2.Zero;
+            var v = fn(componentUuid);
+            return new Vector2(v.X, v.Y);
+        }
+
+        public void RigidBodySetLinearVelocity(ulong componentUuid, Vector2 velocity)
+        {
+            _api.RigidBody_SetLinearVelocity?.Invoke(componentUuid,
+                new NativeVector2 { X = velocity.X, Y = velocity.Y });
+        }
+
+        public void RigidBodyApplyForce(ulong componentUuid, Vector2 force, bool wake)
+        {
+            _api.RigidBody_ApplyForce?.Invoke(componentUuid,
+                new NativeVector2 { X = force.X, Y = force.Y }, wake ? 1 : 0);
+        }
+
+        public void RigidBodyApplyForceToCenter(ulong componentUuid, Vector2 force, bool wake)
+        {
+            _api.RigidBody_ApplyForceToCenter?.Invoke(componentUuid,
+                new NativeVector2 { X = force.X, Y = force.Y }, wake ? 1 : 0);
+        }
+
+        public void RigidBodyApplyImpulse(ulong componentUuid, Vector2 impulse, bool wake)
+        {
+            _api.RigidBody_ApplyImpulse?.Invoke(componentUuid,
+                new NativeVector2 { X = impulse.X, Y = impulse.Y }, wake ? 1 : 0);
+        }
+
+        public void RigidBodySetTransform(ulong componentUuid, Vector2 position, float rotationDegrees)
+        {
+            _api.RigidBody_SetTransform?.Invoke(componentUuid,
+                new NativeVector2 { X = position.X, Y = position.Y }, rotationDegrees);
+        }
     }
 
     /// <summary>
